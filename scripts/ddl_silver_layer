@@ -27,3 +27,28 @@ CREATE TABLE silver.travel_agency_sales as
 select * 
 from bronze.travel_agency_sales
 where 1 = 0;
+
+
+INSERT INTO bronze.airlines
+SELECT *
+FROM staging.airlines;
+
+INSERT INTO bronze.airports
+SELECT *
+FROM staging.airports;
+
+INSERT INTO bronze.corporate_sales
+select *
+FROM staging.corporate_sales;
+
+INSERT INTO bronze.flights
+SELECT *
+FROM staging.flights;
+
+INSERT INTO bronze.passengers
+SELECT *
+FROM staging.passengers;
+
+INSERT INTO bronze.travel_agency_sales
+SELECT *
+FROM staging.travel_agency_sales_001;
