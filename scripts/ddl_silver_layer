@@ -28,27 +28,57 @@ select *
 from bronze.travel_agency_sales
 where 1 = 0;
 
-
-INSERT INTO bronze.airlines
+======================================================== CLEAN AIRLINES ================================================================================
+truncate silver.airlines;
+INSERT INTO silver.airlines
 SELECT *
-FROM staging.airlines;
+from (
+    SELECT
+        airlines."AirlineKey",
+        airlines."AirlineName",
+        case
+            when 
+            airlines."Alliance" IS NULL THEN 'N/A'
+        else  airlines."Alliance"
+        end as "Alliance"
+FROM bronze.airlines);
 
-INSERT INTO bronze.airports
+======================================================== CLEAN AIRPORTS ================================================================================
+
+truncate silver.airports;
+
+INSERT INTO silver.airports
 SELECT *
-FROM staging.airports;
+from (
+    SELECT 
+        airports."AirportKey",
+        airports."AirportName",
+       CASE
+        WHEN airports."City" IS NULL
+             AND airports."AirportKey" = 'EZE'
+            THEN 'Buenos Aires'
+        WHEN airports."City" IS NULL
+             AND airports."AirportKey" = 'CAN'
+            THEN 'Guangzhou'
+        WHEN airports."City" IS NULL
+             AND airports."AirportKey" = 'MIA'
+            THEN 'Miami'
+        ELSE airports."City"
+    END AS "City",
+        case
+        when
+        UPPER(airports."Country") IN ('US', 'USA', 'UNITED STATES', 'U.S.A', 'U.S.A.') THEN 'America'
+        when 
+         airports."Country" IN ('UK') then 'United Kingdom'
+         when airports."Country" is null
+         AND airports."AirportKey" = 'SMF'
+         THEN 'America'
+         when airports."Country" is null
+         AND airports."AirportKey" = 'PHX'
+         THEN 'America'
+         else airports."Country"
+            end as "Country"
+FROM bronze.airports
+order by airports."Country");
 
-INSERT INTO bronze.corporate_sales
-select *
-FROM staging.corporate_sales;
 
-INSERT INTO bronze.flights
-SELECT *
-FROM staging.flights;
-
-INSERT INTO bronze.passengers
-SELECT *
-FROM staging.passengers;
-
-INSERT INTO bronze.travel_agency_sales
-SELECT *
-FROM staging.travel_agency_sales_001;
