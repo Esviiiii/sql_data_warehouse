@@ -1,0 +1,29 @@
+CREATE TABLE silver.airlines AS
+SELECT *
+FROM bronze.airlines
+WHERE 1 = 0;
+
+CREATE TABLE silver.airports AS
+SELECT *
+FROM bronze.airports
+WHERE 1 = 0;
+
+CREATE TABLE silver.flights AS
+SELECT *
+FROM bronze.flights
+WHERE 1 = 0;
+
+CREATE TABLE silver.corporate_sales AS
+SELECT *
+FROM bronze.corporate_sales
+WHERE 1 = 0;
+
+CREATE TABLE silver.passengers as 
+select * 
+from bronze.passengers 
+where 1 = 0;
+
+CREATE TABLE silver.travel_agency_sales as 
+select * 
+from bronze.travel_agency_sales
+where 1 = 0;
