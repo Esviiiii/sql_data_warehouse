@@ -117,5 +117,145 @@ ALTER TABLE silver."flights"
 RENAME COLUMN "DestinationAirportKey" TO destination_airport_key;
 
 ALTER TABLE silver."flights"
-RENAME COLUMN "AircraftType" TO aircarft_type;
+RENAME COLUMN "AircraftType" TO aircraft_type;
 
+-- Checking for null values
+SELECT
+    COUNT(*) AS total_rows,
+    COUNT(*) FILTER (WHERE "FlightKey" IS NULL) AS missing_flight_key,
+    COUNT(*) FILTER (WHERE "OriginAirportKey" IS NULL) AS missing_origin_key,
+    COUNT(*) FILTER (WHERE "DestinationAirportKey" IS NULL) AS missing_destination_key,
+    COUNT(*) FILTER (WHERE "AircraftType" IS NULL) AS missing_aircraft
+FROM bronze.flights;
+
+-- Checking for duplicates
+SELECT
+    "FlightKey",
+    "OriginAirportKey",
+    "DestinationAirportKey",
+    "AircraftType",
+    COUNT(*) AS duplicate_count
+FROM bronze.flights
+GROUP BY
+    "FlightKey",
+    "OriginAirportKey",
+    "DestinationAirportKey",
+    "AircraftType"
+HAVING COUNT(*) > 1
+ORDER BY duplicate_count DESC;
+
+SELECT
+    "FlightKey",
+    COUNT(*) AS occurrences
+FROM bronze.flights
+GROUP BY "FlightKey"
+HAVING COUNT(*) > 1
+ORDER BY occurrences DESC;
+
+-- Checking for invalid formats
+
+SELECT *
+FROM bronze.flights
+WHERE "OriginAirportKey" !~ '^[A-Z]{3}$';
+
+SELECT *
+FROM bronze.flights
+WHERE "DestinationAirportKey" !~ '^[A-Z]{3}$';
+
+SELECT *
+FROM bronze.flights
+WHERE "OriginAirportKey" !~ '^[A-Z]{3}$'
+   OR "DestinationAirportKey" !~ '^[A-Z]{3}$';
+
+SELECT
+    "OriginAirportKey",
+    "DestinationAirportKey",
+    LENGTH(TRIM("OriginAirportKey")) AS origin_length,
+    LENGTH(TRIM("DestinationAirportKey")) AS destination_length
+FROM bronze.flights
+ORDER BY origin_length, destination_length;
+
+-- Checking for consistency
+
+SELECT *
+FROM bronze.flights
+WHERE "OriginAirportKey" <> TRIM("OriginAirportKey")
+   OR "DestinationAirportKey" <> TRIM("DestinationAirportKey");
+
+SELECT *
+FROM bronze.flights
+WHERE "OriginAirportKey" <> UPPER("OriginAirportKey")
+   OR "DestinationAirportKey" <> UPPER("DestinationAirportKey");
+
+SELECT *
+FROM bronze.flights
+WHERE "AircraftType" <> TRIM("AircraftType");
+
+SELECT
+    "AircraftType",
+    COUNT(*) AS record_count
+FROM bronze.flights
+GROUP BY "AircraftType"
+ORDER BY "AircraftType";
+
+-- Checking for accuracy
+SELECT
+    f.*
+FROM bronze.flights AS f
+LEFT JOIN bronze.airports AS a
+    ON f."DestinationAirportKey" = a."AirportKey"
+WHERE a."AirportKey" IS NULL;
+
+SELECT
+    "AircraftType",
+    COUNT(*) AS aircraft_number
+FROM bronze.flights
+GROUP BY "AircraftType"
+ORDER BY aircraft_number DESC;
+
+
+SELECT *
+FROM bronze.flights
+WHERE "OriginAirportKey" = 'JK'
+   OR "DestinationAirportKey" = 'JK';
+
+SELECT *
+FROM bronze.flights
+WHERE flights."FlightKey" = 'AF023';
+
+SELECT *
+FROM silver.flights
+WHERE flights."flight_key" = 'AF023';
+
+SELECT
+    column_name,
+    data_type,
+    ordinal_position
+FROM information_schema.columns
+WHERE table_schema = 'silver'
+  AND table_name = 'flights'
+ORDER BY ordinal_position;
+
+--Insert into silver.flights
+truncate silver.flights;
+
+INSERT INTO silver.flights (
+    flight_key,
+    origin_airport_key,
+    destination_airport_key,
+    aircraft_type
+)
+SELECT
+    "FlightKey",
+    CASE
+        WHEN "FlightKey" = 'AF023'
+         AND "OriginAirportKey" = 'JK'
+        THEN 'LAX'
+        ELSE "OriginAirportKey"
+    END AS origin_airport_key,
+    "DestinationAirportKey",
+    "AircraftType"
+FROM bronze.flights;
+
+ALTER TABLE silver.flights
+RENAME COLUMN aircarft_type TO aircraft_type;
