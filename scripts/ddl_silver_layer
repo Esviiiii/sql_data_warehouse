@@ -259,3 +259,6 @@ FROM bronze.flights;
 
 ALTER TABLE silver.flights
 RENAME COLUMN aircarft_type TO aircraft_type;
+
+======================================================== CLEAN corporate_airlines ================================================================================
+
