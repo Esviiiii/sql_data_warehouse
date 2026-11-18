@@ -106,5 +106,16 @@ ALTER TABLE silver."airports"
 RENAME COLUMN "Country" TO country;
 
 ======================================================== CLEAN FLIGHTS ================================================================================
+--COLUMN NAME
+ALTER TABLE silver."flights"
+RENAME COLUMN "FlightKey" TO flight_key;
 
+ALTER TABLE silver."flights"
+RENAME COLUMN "OriginAirportKey" TO origin_airport_key;
+
+ALTER TABLE silver."flights"
+RENAME COLUMN "DestinationAirportKey" TO destination_airport_key;
+
+ALTER TABLE silver."flights"
+RENAME COLUMN "AircraftType" TO aircarft_type;
 
