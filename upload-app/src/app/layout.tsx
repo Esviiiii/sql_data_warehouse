@@ -15,7 +15,7 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className={`${schibsted.variable} h-full antialiased`}>
-      <body className="flex min-h-full flex-col bg-white font-sans text-ink">{children}</body>
+      <body className="flex min-h-full flex-col bg-background font-sans text-ink">{children}</body>
     </html>
   );
 }

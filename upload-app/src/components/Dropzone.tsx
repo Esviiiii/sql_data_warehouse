@@ -160,7 +160,7 @@ export default function Dropzone() {
   const doneCount = items.filter((i) => i.status === "done").length;
 
   return (
-    <div className="w-full max-w-[520px]">
+    <div className="w-full">
       <button
         type="button"
         aria-describedby={hintId}
@@ -182,7 +182,7 @@ export default function Dropzone() {
           if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
         }}
         data-dragging={dragging || undefined}
-        className="group relative flex w-full flex-col items-center rounded-[20px] border-[1.5px] border-dashed border-[#b4c0d1] bg-wash px-6 pt-12 pb-10 text-center outline-none transition-[border-color,background-color,box-shadow] duration-200 hover:border-[#8e9db3] focus-visible:border-signal focus-visible:ring-4 focus-visible:ring-signal/15 data-[dragging]:border-solid data-[dragging]:border-signal data-[dragging]:bg-[#eef4fe] data-[dragging]:shadow-[0_0_0_6px_rgba(47,111,222,0.08)]"
+        className="group relative flex w-full flex-col items-center rounded-[20px] border-[1.5px] border-dashed border-[#62676a] bg-wash px-6 pt-16 pb-14 text-center sm:pt-20 sm:pb-16 outline-none transition-[border-color,background-color,box-shadow] duration-200 hover:border-[#7d8386] focus-visible:border-signal focus-visible:ring-4 focus-visible:ring-signal/15 data-[dragging]:border-solid data-[dragging]:border-signal data-[dragging]:bg-signal/10 data-[dragging]:shadow-[0_0_0_6px_rgba(106,159,245,0.12)]"
       >
         <DocumentFan />
         <span className="mt-7 text-[17px] font-semibold tracking-[-0.01em] text-ink">
@@ -191,7 +191,7 @@ export default function Dropzone() {
         <span id={hintId} className="mt-1.5 text-sm text-muted">
           CSV, JSON or TXT, up to {MAX_FILE_BYTES / 1024 / 1024} MB each
         </span>
-        <span className="mt-5 inline-flex items-center rounded-full border border-line bg-white px-4 py-1.5 text-sm font-medium text-ink shadow-[0_1px_0_rgba(20,33,61,0.04)] transition-colors group-hover:border-[#c9d2df]">
+        <span className="mt-5 inline-flex items-center rounded-full border border-line bg-surface px-4 py-1.5 text-sm font-medium text-ink shadow-[0_1px_0_rgba(0,0,0,0.2)] transition-colors group-hover:border-[#6a6f72]">
           Browse files
         </span>
       </button>
@@ -228,7 +228,7 @@ export default function Dropzone() {
               </button>
             )}
           </div>
-          <ul className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-white">
+          <ul className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-surface">
             {items.map((item) => (
               <FileRow key={item.id} item={item} onRetry={() => start(item.id, item.file)} onRemove={() => remove(item.id)} />
             ))}
@@ -326,15 +326,15 @@ function DocumentFan() {
       {docs.map((d) => (
         <span
           key={d.label}
-          className={`absolute inset-0 origin-bottom rounded-[10px] border border-line bg-white shadow-[0_6px_16px_-6px_rgba(20,33,61,0.18)] transition-transform duration-300 ease-[cubic-bezier(.2,.8,.2,1)] ${d.rest} ${d.hover} ${d.drag}`}
+          className={`absolute inset-0 origin-bottom rounded-[10px] border border-line bg-raised shadow-[0_8px_18px_-6px_rgba(0,0,0,0.45)] transition-transform duration-300 ease-[cubic-bezier(.2,.8,.2,1)] ${d.rest} ${d.hover} ${d.drag}`}
         >
-          <span className="absolute top-0 right-0 h-4 w-4 rounded-bl-[6px] rounded-tr-[10px] border-b border-l border-line bg-wash" />
+          <span className="absolute top-0 right-0 h-4 w-4 rounded-bl-[6px] rounded-tr-[10px] border-b border-l border-line bg-surface" />
           <span className="absolute top-5 left-2.5 right-5 flex flex-col gap-1.5">
             <span className="h-[3px] rounded-full bg-line" />
             <span className="h-[3px] w-3/4 rounded-full bg-line" />
             <span className="h-[3px] w-5/6 rounded-full bg-line" />
           </span>
-          <span className={`absolute bottom-2.5 left-2.5 rounded-[4px] px-1.5 py-[1px] text-[9px] font-bold tracking-wide text-white ${d.color}`}>
+          <span className={`absolute bottom-2.5 left-2.5 rounded-[4px] px-1.5 py-[1px] text-[9px] font-bold tracking-wide text-[#1e2021] ${d.color}`}>
             {d.label}
           </span>
         </span>
