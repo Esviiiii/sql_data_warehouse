@@ -26,3 +26,6 @@ create index if not exists file_uploads_status_idx on public.file_uploads (statu
 
 -- Only the server (secret key) touches this table; no public policies.
 alter table public.file_uploads enable row level security;
+
+-- New tables aren't exposed to the Data API automatically; grant the server role explicitly.
+grant select, insert, update, delete on public.file_uploads to service_role;
