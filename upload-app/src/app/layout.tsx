@@ -1,29 +1,21 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { Schibsted_Grotesk } from "next/font/google";
 import "./globals.css";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
+const schibsted = Schibsted_Grotesk({
+  variable: "--font-schibsted",
   subsets: ["latin"],
 });
 
 export const metadata: Metadata = {
-  title: "KMDW Document Upload",
-  description: "Upload CSV, JSON and TXT files for ETL processing",
+  title: "KMDW Uploads",
+  description: "Upload CSV, JSON and TXT files to the KMDW data warehouse",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html
-      lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
-    >
-      <body className="min-h-full flex flex-col">{children}</body>
+    <html lang="en" className={`${schibsted.variable} h-full antialiased`}>
+      <body className="flex min-h-full flex-col bg-white font-sans text-ink">{children}</body>
     </html>
   );
 }

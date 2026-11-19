@@ -33,7 +33,7 @@ export async function POST(request: Request) {
     const supabase = getSupabaseAdmin();
     const { data, error } = await supabase.storage.from(STORAGE_BUCKET).createSignedUploadUrl(path);
     if (error) throw error;
-    return Response.json({ bucket: STORAGE_BUCKET, path: data.path, token: data.token });
+    return Response.json({ bucket: STORAGE_BUCKET, path: data.path, token: data.token, signedUrl: data.signedUrl });
   } catch (err) {
     console.error("createSignedUploadUrl failed", err);
     const message = err instanceof Error ? err.message : "Could not prepare upload.";
