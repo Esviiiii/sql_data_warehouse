@@ -1,0 +1,86 @@
+-- =====================================================
+-- STEP 1: TRANSFER SOURCE TABLES INTO STAGING
+-- =====================================================
+
+-- Move imported CSV tables from public to staging
+
+ALTER TABLE public.airlines
+SET SCHEMA staging;
+
+ALTER TABLE public.airports
+SET SCHEMA staging;
+
+ALTER TABLE public.flights
+SET SCHEMA staging;
+
+ALTER TABLE public.passengers
+SET SCHEMA staging;
+
+ALTER TABLE public.travel_agency_sales_001
+SET SCHEMA staging;
+
+
+-- =====================================================
+-- STEP 2: CREATE BRONZE TABLE STRUCTURES USING CTAS
+-- =====================================================
+
+CREATE TABLE bronze.airlines AS
+SELECT
+    "AirlineKey" AS airline_key,
+    "AirlineName" AS airline_name,
+    "Alliance" AS alliance
+FROM staging.airlines
+WHERE 1 = 0;
+
+CREATE TABLE bronze.airports AS
+SELECT *
+FROM staging.airports
+WHERE 1 = 0;
+
+CREATE TABLE bronze.flights AS
+SELECT *
+FROM staging.flights
+WHERE 1 = 0;
+
+CREATE TABLE bronze.corporate_sales AS
+SELECT *
+FROM staging.corporate_sales
+WHERE 1 = 0;
+
+CREATE TABLE bronze.passengers as 
+select * 
+from staging.passengers 
+where 1 = 0;
+
+CREATE TABLE bronze.travel_agency_sales as 
+select * 
+from staging.travel_agency_sales_001 
+where 1 = 0;
+
+
+-- =====================================================
+-- STEP 3: ADDING BRONZE LAYER VALUES FROM STAGING
+-- =====================================================
+INSERT INTO bronze.airlines
+SELECT *
+FROM staging.airlines;
+
+INSERT INTO bronze.airports
+SELECT *
+FROM staging.airports;
+
+INSERT INTO bronze.corporate_sales
+select *
+FROM staging.corporate_sales;
+
+INSERT INTO bronze.flights
+SELECT *
+FROM staging.flights;
+
+INSERT INTO bronze.passengers
+SELECT *
+FROM staging.passengers;
+
+INSERT INTO bronze.travel_agency_sales
+SELECT *
+FROM staging.travel_agency_sales_001;
