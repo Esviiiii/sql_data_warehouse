@@ -75,3 +75,45 @@
 ---
 
 *This document describes the current implementation of the Airlines dataset in the Airline Data Warehouse.*
+
+
+
+
+## Historical Tracking
+
+### Audit History Table
+
+**Table:** `audit.airlines_history`
+
+This table maintains historical versions of airline records from the Silver layer. It allows the data warehouse to trace changes to airline information over time without overwriting previous versions.
+
+| Column | Data Type | Description |
+|---|---|---|
+| `history_id` | BIGINT | Unique identifier for each historical record. |
+| `airline_key` | TEXT | Airline business key. |
+| `airline_name` | TEXT | Recorded airline name. |
+| `alliance` | TEXT | Recorded airline alliance; nullable. |
+| `recorded_from` | TIMESTAMPTZ | Date and time the version became active in the warehouse. |
+| `recorded_to` | TIMESTAMPTZ | Date and time the version was superseded; NULL indicates the active version. |
+| `change_type` | TEXT | Identifies the record as `BASELINE` or `UPDATE`. |
+| `pipeline_run_id` | UUID | References the associated pipeline execution in `audit.pipeline_runs`; nullable for baseline records. |
+
+### Historical Tracking Rules
+
+- Original records in the Bronze layer remain unchanged.
+- Previous Silver versions are retained in the audit history table.
+- Each airline may have only one active history record.
+- Initial Silver records are captured using the `BASELINE` change type.
+- Subsequent changes are recorded using the `UPDATE` change type.
+- Historical records are retained when a newer version is recorded.
+
+### Baseline Initialization
+
+| Metric | Result |
+|---|---:|
+| Initial records captured | 39 |
+| Active history records | 39 |
+| Baseline records | 39 |
+| Existing history records before initialization | 0 |
+
+**Status:** Baseline initialization completed successfully.
