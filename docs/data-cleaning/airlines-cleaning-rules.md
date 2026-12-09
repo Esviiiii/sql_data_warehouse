@@ -146,3 +146,40 @@ FROM silver.airlines_clean;
 ---
 
 *This document records the current implementation and validation results of the Airlines Silver dataset.*
+
+## Incremental Comparison and Change Detection
+
+### Comparison Rules
+
+Incoming records from `bronze.airlines` are compared against `silver.airlines_clean` using `airline_key`.
+
+Before comparison, the pipeline applies the established cleaning rules:
+- Trim whitespace from airline names and alliances.
+- Standardize `Skyteam` to `SkyTeam`.
+- Preserve NULL alliance values.
+
+### Record Classification
+
+| Classification | Rule | Planned Action |
+|---|---|---|
+| NEW | Airline key does not exist in Silver. | Insert into Silver and record history. |
+| CHANGED | Airline name or alliance differs from Silver. | Preserve previous version, then update Silver and record new history. |
+| UNCHANGED | Airline name and alliance match Silver. | No update required. |
+
+NULL-safe comparison is performed using PostgreSQL's `IS DISTINCT FROM` operator.
+
+### Initial Comparison Test
+
+**Source:** `bronze.airlines`  
+**Target:** `silver.airlines_clean`
+
+| Classification | Records |
+|---|---:|
+| NEW | 0 |
+| CHANGED | 0 |
+| UNCHANGED | 39 |
+| Total compared | 39 |
+
+**Result:** All 39 incoming records matched their existing cleaned Silver records. No changes were necessary.
+
+**Status:** Comparison logic tested successfully. Automated incremental loading is not yet implemented.
