@@ -1,0 +1,3 @@
+confluent-kafka>=2.5
+# only for reading the sheet as .xlsx
+openpyxl>=3.1

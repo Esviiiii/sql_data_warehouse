@@ -1,3 +1,5 @@
+import { readSheet } from "read-excel-file/node";
+
 /**
  * Turns an uploaded file into a stream of flat records ({column: value}) for the landing zone.
  *
@@ -26,6 +28,22 @@ export function* parseFile(text: string, fileType: string): Generator<LandingRec
     default:
       throw new Error(`Unsupported file type "${fileType}"`);
   }
+}
+
+export async function parseWorkbook(file: Blob): Promise<Iterable<LandingRecord>> {
+  const rows = await readSheet(await file.arrayBuffer(), 1);
+  const firstDataRow = rows.findIndex((row) => row.some((value) => value !== null));
+  if (firstDataRow === -1) throw new Error("The first worksheet is empty.");
+
+  const header = normalizeHeader(rows[firstDataRow].map((value) => String(value ?? "")));
+
+  return (function* () {
+    for (let i = firstDataRow + 1; i < rows.length; i++) {
+      const row = rows[i];
+      if (row.every((value) => value === null)) continue;
+      yield Object.fromEntries(header.map((name, column) => [name, row[column] ?? null]));
+    }
+  })();
 }
 
 /** Groups a record stream into arrays of at most `size`. */

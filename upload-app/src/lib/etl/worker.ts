@@ -1,6 +1,7 @@
 import "server-only";
 import { getSupabaseAdmin } from "@/lib/supabase-server";
-import { batches, parseFile } from "@/lib/etl/parse";
+import { batches, parseFile, parseWorkbook } from "@/lib/etl/parse";
+import { pullFlightStatus, type PullResult } from "@/lib/kafka/consumer";
 
 /** Records per landing RPC call; keeps each request well under PostgREST's body limit. */
 const LAND_BATCH_SIZE = 2000;
@@ -10,6 +11,9 @@ const REFRESH_RESERVE_MS = 45_000;
 
 /** How long to wait before asking again when another worker's refresh is in progress. */
 const BUSY_RETRY_MS = 5_000;
+
+/** Longest a Kafka pull may take before the uploads and the refresh get the rest of the budget. */
+const STREAM_BUDGET_MS = 60_000;
 
 interface ClaimedUpload {
   id: string;
@@ -43,23 +47,37 @@ export interface RefreshResult {
 }
 
 export interface EtlResult {
+  /** The Kafka pull, when `stream` was set and Kafka is configured */
+  stream: PullResult | null;
   uploads: UploadResult[];
   refreshes: RefreshResult[];
 }
 
 /**
  * Runs the whole pipeline:
+ *  0. With `stream`: drains the Kafka flight-status topic into bronze (see lib/kafka/consumer.ts).
  *  1. Drains the upload queue: claim → download → parse → land in batches → load into bronze (with lineage).
- *  2. Refreshes silver + quarantine and gold for everything that reached bronze (this run or an earlier one).
+ *  2. Refreshes silver + quarantine and gold for everything that reached bronze (this run or an earlier one),
+ *     uploads and stream messages alike.
  *
  * Stops when there is no more work or the time budget is spent. Unclaimed uploads wait for the next run;
  * an upload or refresh interrupted mid-run is reclaimed once it goes stale.
  * `full` runs every silver and gold step even when no upload is waiting.
  */
-export async function runEtl({ budgetMs = 240_000, maxUploads = 50, full = false } = {}): Promise<EtlResult> {
+export async function runEtl({ budgetMs = 240_000, maxUploads = 50, full = false, stream = false } = {}): Promise<EtlResult> {
   const supabase = getSupabaseAdmin();
   const deadline = Date.now() + budgetMs;
   const uploads: UploadResult[] = [];
+
+  // A failed pull is recorded on landing.stream_state and doesn't stop the uploads.
+  let pulled: PullResult | null = null;
+  if (stream) {
+    try {
+      pulled = await pullFlightStatus({ budgetMs: Math.min(STREAM_BUDGET_MS, budgetMs - REFRESH_RESERVE_MS) });
+    } catch (err) {
+      console.error("[etl] Kafka pull failed:", err);
+    }
+  }
 
   while (Date.now() < deadline - REFRESH_RESERVE_MS && uploads.length < maxUploads) {
     const { data, error } = await supabase.rpc("etl_claim_upload");
@@ -84,7 +102,7 @@ export async function runEtl({ budgetMs = 240_000, maxUploads = 50, full = false
     refreshes.push(refresh);
     if (refresh.status !== "succeeded") break;
   }
-  return { uploads, refreshes };
+  return { stream: pulled, uploads, refreshes };
 }
 
 async function processUpload(upload: ClaimedUpload): Promise<UploadResult> {
@@ -93,10 +111,12 @@ async function processUpload(upload: ClaimedUpload): Promise<UploadResult> {
   try {
     const { data: blob, error: dlError } = await supabase.storage.from(upload.bucket).download(upload.storage_path);
     if (dlError || !blob) throw new Error(`Download failed: ${dlError?.message ?? "empty response"}`);
-    const text = await blob.text();
+    const records = upload.file_type === "xlsx"
+      ? await parseWorkbook(blob)
+      : parseFile(await blob.text(), upload.file_type);
 
     let landed = 0;
-    for (const batch of batches(parseFile(text, upload.file_type), LAND_BATCH_SIZE)) {
+    for (const batch of batches(records, LAND_BATCH_SIZE)) {
       const { error } = await supabase.rpc("etl_land_batch", {
         p_upload_id: upload.id,
         p_first_row: landed + 1,

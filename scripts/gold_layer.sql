@@ -1,7 +1,8 @@
 -- =====================================================
--- GOLD: star schema for sales analytics
+-- GOLD: star schemas for sales and flight operations analytics
 --
--- Sources : silver.*_clean (cleaned and validated)
+-- Sources : silver.*_clean (cleaned and validated), including the Kafka flight-status
+--           events (scripts/flight_status_layers.sql)
 -- Refresh : CALL gold.refresh();
 --           The upload pipeline runs it automatically after the silver steps
 --           (see upload-app/supabase/migrations/0003_pipeline_to_gold.sql).
@@ -13,12 +14,16 @@
 --           dim_airline   dim_airport   dim_airport
 --                         (origin)      (destination)
 --
--- Grain of the fact: one row per ticket sale (corporate or travel agency transaction).
+--   dim_date --- fact_flight_status --- dim_flight, dim_airline, dim_airport (origin + destination)
+--
+-- Grain of fact_ticket_sales : one row per ticket sale (corporate or travel agency transaction).
+-- Grain of fact_flight_status: one row per flight per day (flight_key + flight_date), holding the
+--                              latest status reported on Kafka for that flight and day.
 -- Dimensions are Type 1 (values are overwritten) with a surrogate key (<name>_sk)
 -- that stays stable across refreshes. Row 0 of every dimension is the 'Unknown' member:
 -- a sale whose passenger, flight, airline or airport is missing points there instead of being dropped.
 --
--- Run after the silver layer scripts (silver_data_quality_fixes.sql).
+-- Run after the silver layer scripts (silver_data_quality_fixes.sql, flight_status_layers.sql).
 -- =====================================================
 
 CREATE SCHEMA IF NOT EXISTS gold;
@@ -122,6 +127,35 @@ CREATE INDEX IF NOT EXISTS fact_ticket_sales_flight_idx    ON gold.fact_ticket_s
 CREATE INDEX IF NOT EXISTS fact_ticket_sales_airline_idx   ON gold.fact_ticket_sales (airline_sk);
 CREATE INDEX IF NOT EXISTS fact_ticket_sales_passenger_idx ON gold.fact_ticket_sales (passenger_sk);
 
+CREATE TABLE IF NOT EXISTS gold.fact_flight_status (
+    flight_key             text    NOT NULL,
+    date_key               integer NOT NULL REFERENCES gold.dim_date (date_key),
+    flight_sk              integer NOT NULL REFERENCES gold.dim_flight (flight_sk),
+    airline_sk             integer NOT NULL REFERENCES gold.dim_airline (airline_sk),
+    origin_airport_sk      integer NOT NULL REFERENCES gold.dim_airport (airport_sk),
+    destination_airport_sk integer NOT NULL REFERENCES gold.dim_airport (airport_sk),
+    status                 text    NOT NULL CHECK (status IN ('On Time', 'Delayed', 'Cancelled')),
+    delay_minutes          integer,            -- NULL when cancelled; 0 when on time
+    delay_band             text    NOT NULL,   -- 'On time' / '1-15 min' / '16-30 min' / '31-60 min' / 'Over 60 min' / 'Cancelled'
+    is_on_time             boolean NOT NULL,
+    is_delayed             boolean NOT NULL,
+    is_cancelled           boolean NOT NULL,
+    status_updates         integer NOT NULL,   -- messages received for this flight and day
+    first_update_at        timestamptz NOT NULL,
+    last_update_at         timestamptz NOT NULL,
+    last_event_id          text    NOT NULL,   -- the event the status comes from
+    -- Lineage: the Kafka message of that event
+    kafka_partition        integer,
+    kafka_offset           bigint,
+    batch_id               bigint,
+    updated_at             timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (flight_key, date_key)
+);
+
+CREATE INDEX IF NOT EXISTS fact_flight_status_date_idx    ON gold.fact_flight_status (date_key);
+CREATE INDEX IF NOT EXISTS fact_flight_status_flight_idx  ON gold.fact_flight_status (flight_sk);
+CREATE INDEX IF NOT EXISTS fact_flight_status_airline_idx ON gold.fact_flight_status (airline_sk);
+
 -- No policies: API roles (anon, authenticated) get nothing; the owner (postgres) is unaffected.
 ALTER TABLE gold.dim_date          ENABLE ROW LEVEL SECURITY;
 ALTER TABLE gold.dim_airline       ENABLE ROW LEVEL SECURITY;
@@ -129,6 +163,7 @@ ALTER TABLE gold.dim_airport       ENABLE ROW LEVEL SECURITY;
 ALTER TABLE gold.dim_flight        ENABLE ROW LEVEL SECURITY;
 ALTER TABLE gold.dim_passenger     ENABLE ROW LEVEL SECURITY;
 ALTER TABLE gold.fact_ticket_sales ENABLE ROW LEVEL SECURITY;
+ALTER TABLE gold.fact_flight_status ENABLE ROW LEVEL SECURITY;
 
 
 -- =====================================================
@@ -140,7 +175,7 @@ CREATE OR REPLACE PROCEDURE gold.load_dimensions()
 LANGUAGE plpgsql
 AS $procedure$
 BEGIN
-    -- Dates: whole calendar years covering every sale. The range only grows.
+    -- Dates: whole calendar years covering every sale and every flight-status day. The range only grows.
     INSERT INTO gold.dim_date (
         date_key, full_date, year, quarter, month, month_name, year_month,
         day_of_month, day_of_week, day_name, week_of_year, is_weekend
@@ -164,6 +199,8 @@ BEGIN
             SELECT sale_date        FROM silver.corporate_sales_clean
             UNION ALL
             SELECT transaction_date FROM silver.travel_agency_sales_clean
+            UNION ALL
+            SELECT flight_date      FROM silver.flight_status_events_clean
         ) s
     ) r,
     -- timestamp (not timestamptz) so the series doesn't depend on the session time zone
@@ -309,21 +346,25 @@ BEGIN
     WHEN NOT MATCHED BY SOURCE THEN
         DELETE;
 
-    -- Dimension rows whose record left Silver (it was quarantined) and that no sale uses.
+    -- Dimension rows whose record left Silver (it was quarantined) and that no fact row uses.
     DELETE FROM gold.dim_flight d
     WHERE d.flight_sk <> 0
       AND NOT EXISTS (SELECT 1 FROM silver.flights_clean s WHERE s.flight_key = d.flight_key)
-      AND NOT EXISTS (SELECT 1 FROM gold.fact_ticket_sales f WHERE f.flight_sk = d.flight_sk);
+      AND NOT EXISTS (SELECT 1 FROM gold.fact_ticket_sales f WHERE f.flight_sk = d.flight_sk)
+      AND NOT EXISTS (SELECT 1 FROM gold.fact_flight_status f WHERE f.flight_sk = d.flight_sk);
 
     DELETE FROM gold.dim_airline d
     WHERE d.airline_sk <> 0
       AND NOT EXISTS (SELECT 1 FROM silver.airlines_clean s WHERE s.airline_key = d.airline_key)
-      AND NOT EXISTS (SELECT 1 FROM gold.fact_ticket_sales f WHERE f.airline_sk = d.airline_sk);
+      AND NOT EXISTS (SELECT 1 FROM gold.fact_ticket_sales f WHERE f.airline_sk = d.airline_sk)
+      AND NOT EXISTS (SELECT 1 FROM gold.fact_flight_status f WHERE f.airline_sk = d.airline_sk);
 
     DELETE FROM gold.dim_airport d
     WHERE d.airport_sk <> 0
       AND NOT EXISTS (SELECT 1 FROM silver.airports_clean s WHERE s.airport_key = d.airport_key)
       AND NOT EXISTS (SELECT 1 FROM gold.fact_ticket_sales f
+                      WHERE d.airport_sk IN (f.origin_airport_sk, f.destination_airport_sk))
+      AND NOT EXISTS (SELECT 1 FROM gold.fact_flight_status f
                       WHERE d.airport_sk IN (f.origin_airport_sk, f.destination_airport_sk));
 
     DELETE FROM gold.dim_passenger d
@@ -334,12 +375,106 @@ END;
 $procedure$;
 
 
--- Manual full refresh (the pipeline runs the two steps separately)
+-- Sync fact_flight_status with Silver: one row per flight and day, from the latest status update
+-- (by update_time) for that flight and day. Days whose events all left Silver are deleted.
+-- Runs before gold.load_facts(), whose dimension cleanup checks this fact too.
+CREATE OR REPLACE PROCEDURE gold.load_flight_status()
+LANGUAGE plpgsql
+AS $procedure$
+BEGIN
+    MERGE INTO gold.fact_flight_status t
+    USING (
+        WITH ranked AS (
+            SELECT
+                e.*,
+                ROW_NUMBER() OVER w_latest                                   AS rn,
+                COUNT(*)         OVER (PARTITION BY e.flight_key, e.flight_date) AS status_updates,
+                MIN(e.update_time) OVER (PARTITION BY e.flight_key, e.flight_date) AS first_update_at
+            FROM silver.flight_status_events_clean e
+            WINDOW w_latest AS (PARTITION BY e.flight_key, e.flight_date
+                                ORDER BY e.update_time DESC, e.kafka_offset DESC, e.event_id DESC)
+        )
+        SELECT
+            r.flight_key,
+            to_char(r.flight_date, 'YYYYMMDD')::integer AS date_key,
+            COALESCE(f.flight_sk, 0)    AS flight_sk,
+            COALESCE(al.airline_sk, 0)  AS airline_sk,
+            COALESCE(o.airport_sk, 0)   AS origin_airport_sk,
+            COALESCE(de.airport_sk, 0)  AS destination_airport_sk,
+            r.status,
+            r.delay_minutes,
+            CASE
+                WHEN r.status = 'Cancelled'  THEN 'Cancelled'
+                WHEN r.delay_minutes = 0     THEN 'On time'
+                WHEN r.delay_minutes <= 15   THEN '1-15 min'
+                WHEN r.delay_minutes <= 30   THEN '16-30 min'
+                WHEN r.delay_minutes <= 60   THEN '31-60 min'
+                ELSE 'Over 60 min'
+            END                         AS delay_band,
+            r.status = 'On Time'        AS is_on_time,
+            r.status = 'Delayed'        AS is_delayed,
+            r.status = 'Cancelled'      AS is_cancelled,
+            r.status_updates::integer   AS status_updates,
+            r.first_update_at,
+            r.update_time               AS last_update_at,
+            r.event_id                  AS last_event_id,
+            r.kafka_partition,
+            r.kafka_offset,
+            r.batch_id
+        FROM ranked r
+        LEFT JOIN gold.dim_flight  f  ON f.flight_key   = r.flight_key
+        LEFT JOIN gold.dim_airline al ON al.airline_key = f.airline_key
+        LEFT JOIN gold.dim_airport o  ON o.airport_key  = f.origin_airport_key
+        LEFT JOIN gold.dim_airport de ON de.airport_key = f.destination_airport_key
+        WHERE r.rn = 1
+    ) s
+    ON t.flight_key = s.flight_key AND t.date_key = s.date_key
+    WHEN MATCHED AND (t.flight_sk, t.airline_sk, t.origin_airport_sk, t.destination_airport_sk, t.status,
+                      t.delay_minutes, t.delay_band, t.status_updates, t.first_update_at, t.last_update_at,
+                      t.last_event_id, t.kafka_partition, t.kafka_offset, t.batch_id)
+                     IS DISTINCT FROM
+                     (s.flight_sk, s.airline_sk, s.origin_airport_sk, s.destination_airport_sk, s.status,
+                      s.delay_minutes, s.delay_band, s.status_updates, s.first_update_at, s.last_update_at,
+                      s.last_event_id, s.kafka_partition, s.kafka_offset, s.batch_id) THEN
+        UPDATE SET flight_sk              = s.flight_sk,
+                   airline_sk             = s.airline_sk,
+                   origin_airport_sk      = s.origin_airport_sk,
+                   destination_airport_sk = s.destination_airport_sk,
+                   status                 = s.status,
+                   delay_minutes          = s.delay_minutes,
+                   delay_band             = s.delay_band,
+                   is_on_time             = s.is_on_time,
+                   is_delayed             = s.is_delayed,
+                   is_cancelled           = s.is_cancelled,
+                   status_updates         = s.status_updates,
+                   first_update_at        = s.first_update_at,
+                   last_update_at         = s.last_update_at,
+                   last_event_id          = s.last_event_id,
+                   kafka_partition        = s.kafka_partition,
+                   kafka_offset           = s.kafka_offset,
+                   batch_id               = s.batch_id,
+                   updated_at             = now()
+    WHEN NOT MATCHED BY TARGET THEN
+        INSERT (flight_key, date_key, flight_sk, airline_sk, origin_airport_sk, destination_airport_sk,
+                status, delay_minutes, delay_band, is_on_time, is_delayed, is_cancelled, status_updates,
+                first_update_at, last_update_at, last_event_id, kafka_partition, kafka_offset, batch_id)
+        VALUES (s.flight_key, s.date_key, s.flight_sk, s.airline_sk, s.origin_airport_sk,
+                s.destination_airport_sk, s.status, s.delay_minutes, s.delay_band, s.is_on_time, s.is_delayed,
+                s.is_cancelled, s.status_updates, s.first_update_at, s.last_update_at, s.last_event_id,
+                s.kafka_partition, s.kafka_offset, s.batch_id)
+    WHEN NOT MATCHED BY SOURCE THEN
+        DELETE;
+END;
+$procedure$;
+
+
+-- Manual full refresh (the pipeline runs these as separate steps, in this order)
 CREATE OR REPLACE PROCEDURE gold.refresh()
 LANGUAGE plpgsql
 AS $procedure$
 BEGIN
     CALL gold.load_dimensions();
+    CALL gold.load_flight_status();
     CALL gold.load_facts();
 END;
 $procedure$;
@@ -431,6 +566,124 @@ JOIN gold.dim_flight  fl ON fl.flight_sk  = f.flight_sk
 JOIN gold.dim_airport o  ON o.airport_sk  = f.origin_airport_sk
 JOIN gold.dim_airport de ON de.airport_sk = f.destination_airport_sk
 GROUP BY fl.route, o.airport_key, o.city, o.country, de.airport_key, de.city, de.country;
+
+
+-- One wide row per flight and day, every dimension attribute resolved
+CREATE OR REPLACE VIEW gold.vw_flight_status WITH (security_invoker = true) AS
+SELECT
+    d.full_date        AS flight_date,
+    d.year,
+    d.quarter,
+    d.month,
+    d.month_name,
+    d.year_month,
+    d.day_name,
+    d.is_weekend,
+    f.flight_key,
+    fl.route,
+    fl.aircraft_type,
+    al.airline_key,
+    al.airline_name,
+    al.alliance,
+    o.airport_key      AS origin_airport_key,
+    o.airport_name     AS origin_airport,
+    o.city             AS origin_city,
+    o.country          AS origin_country,
+    de.airport_key     AS destination_airport_key,
+    de.airport_name    AS destination_airport,
+    de.city            AS destination_city,
+    de.country         AS destination_country,
+    f.status,
+    f.delay_minutes,
+    f.delay_band,
+    f.is_on_time,
+    f.is_delayed,
+    f.is_cancelled,
+    f.status_updates,
+    f.last_update_at
+FROM gold.fact_flight_status f
+JOIN gold.dim_date    d  ON d.date_key    = f.date_key
+JOIN gold.dim_flight  fl ON fl.flight_sk  = f.flight_sk
+JOIN gold.dim_airline al ON al.airline_sk = f.airline_sk
+JOIN gold.dim_airport o  ON o.airport_sk  = f.origin_airport_sk
+JOIN gold.dim_airport de ON de.airport_sk = f.destination_airport_sk;
+
+-- Punctuality measures used by the views below, per group of flights:
+--   on_time_pct       on-time flights / all flights (a cancellation counts against it)
+--   cancellation_pct  cancelled flights / all flights
+--   avg_delay_minutes average delay of the delayed flights
+--   avg_delay_all     average delay of the flights that operated (on time counts as 0)
+
+-- Punctuality per airline and month
+CREATE OR REPLACE VIEW gold.vw_airline_punctuality WITH (security_invoker = true) AS
+SELECT
+    d.year_month,
+    al.airline_key,
+    al.airline_name,
+    al.alliance,
+    COUNT(*)                                                         AS flights,
+    COUNT(*) FILTER (WHERE f.is_on_time)                             AS on_time,
+    COUNT(*) FILTER (WHERE f.is_delayed)                             AS delayed,
+    COUNT(*) FILTER (WHERE f.is_cancelled)                           AS cancelled,
+    ROUND(100.0 * COUNT(*) FILTER (WHERE f.is_on_time)   / COUNT(*), 1) AS on_time_pct,
+    ROUND(100.0 * COUNT(*) FILTER (WHERE f.is_cancelled) / COUNT(*), 1) AS cancellation_pct,
+    ROUND(AVG(f.delay_minutes) FILTER (WHERE f.is_delayed), 1)       AS avg_delay_minutes,
+    ROUND(AVG(f.delay_minutes), 1)                                   AS avg_delay_all,
+    COALESCE(SUM(f.delay_minutes), 0)                                AS total_delay_minutes
+FROM gold.fact_flight_status f
+JOIN gold.dim_date    d  ON d.date_key    = f.date_key
+JOIN gold.dim_airline al ON al.airline_sk = f.airline_sk
+GROUP BY d.year_month, al.airline_key, al.airline_name, al.alliance;
+
+-- Punctuality per airport and month, departures and arrivals separately
+CREATE OR REPLACE VIEW gold.vw_airport_punctuality WITH (security_invoker = true) AS
+WITH movements AS (
+    SELECT f.*, 'Departure'::text AS direction, f.origin_airport_sk      AS airport_sk FROM gold.fact_flight_status f
+    UNION ALL
+    SELECT f.*, 'Arrival'::text,                f.destination_airport_sk               FROM gold.fact_flight_status f
+)
+SELECT
+    d.year_month,
+    a.airport_key,
+    a.airport_name,
+    a.city,
+    a.country,
+    m.direction,
+    COUNT(*)                                                         AS flights,
+    COUNT(*) FILTER (WHERE m.is_on_time)                             AS on_time,
+    COUNT(*) FILTER (WHERE m.is_delayed)                             AS delayed,
+    COUNT(*) FILTER (WHERE m.is_cancelled)                           AS cancelled,
+    ROUND(100.0 * COUNT(*) FILTER (WHERE m.is_on_time)   / COUNT(*), 1) AS on_time_pct,
+    ROUND(100.0 * COUNT(*) FILTER (WHERE m.is_cancelled) / COUNT(*), 1) AS cancellation_pct,
+    ROUND(AVG(m.delay_minutes) FILTER (WHERE m.is_delayed), 1)       AS avg_delay_minutes,
+    ROUND(AVG(m.delay_minutes), 1)                                   AS avg_delay_all
+FROM movements m
+JOIN gold.dim_date    d ON d.date_key   = m.date_key
+JOIN gold.dim_airport a ON a.airport_sk = m.airport_sk
+GROUP BY d.year_month, a.airport_key, a.airport_name, a.city, a.country, m.direction;
+
+-- Punctuality per route (all dates)
+CREATE OR REPLACE VIEW gold.vw_route_punctuality WITH (security_invoker = true) AS
+SELECT
+    fl.route,
+    o.airport_key                                                    AS origin_airport_key,
+    o.city                                                           AS origin_city,
+    de.airport_key                                                   AS destination_airport_key,
+    de.city                                                          AS destination_city,
+    COUNT(*)                                                         AS flights,
+    COUNT(DISTINCT f.flight_key)                                     AS flight_numbers,
+    COUNT(*) FILTER (WHERE f.is_on_time)                             AS on_time,
+    COUNT(*) FILTER (WHERE f.is_delayed)                             AS delayed,
+    COUNT(*) FILTER (WHERE f.is_cancelled)                           AS cancelled,
+    ROUND(100.0 * COUNT(*) FILTER (WHERE f.is_on_time)   / COUNT(*), 1) AS on_time_pct,
+    ROUND(100.0 * COUNT(*) FILTER (WHERE f.is_cancelled) / COUNT(*), 1) AS cancellation_pct,
+    ROUND(AVG(f.delay_minutes) FILTER (WHERE f.is_delayed), 1)       AS avg_delay_minutes,
+    MAX(f.delay_minutes)                                             AS max_delay_minutes
+FROM gold.fact_flight_status f
+JOIN gold.dim_flight  fl ON fl.flight_sk  = f.flight_sk
+JOIN gold.dim_airport o  ON o.airport_sk  = f.origin_airport_sk
+JOIN gold.dim_airport de ON de.airport_sk = f.destination_airport_sk
+GROUP BY fl.route, o.airport_key, o.city, de.airport_key, de.city;
 
 
 -- First load

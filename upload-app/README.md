@@ -1,17 +1,17 @@
 # KMDW Document Upload
 
-Next.js app for uploading CSV / JSON / TXT files into Supabase Storage, where the ETL pipeline picks them up.
+Next.js app for uploading CSV, JSON, TXT, and XLSX files into Supabase Storage, where the ETL pipeline picks them up.
 
 ## How uploads work
 1. Browser → `POST /api/uploads` — validates name/size/type, returns a signed upload URL (server uses the secret key).
-2. Browser uploads the file **directly** to Supabase Storage bucket `raw-uploads` (no Vercel 4.5 MB body limit; up to 50 MB).
-3. Browser → `POST /api/uploads/complete` — confirms the object exists and inserts a row in `public.file_uploads` (`status = 'uploaded'`) for the ETL. If the table doesn't exist yet, the upload still succeeds.
+2. Browser uploads each file **directly** to Supabase Storage bucket `raw-uploads` (up to 50 MB per file). Users can add more files while the uploaded files wait for submission.
+3. **Submit** → `POST /api/uploads/complete` verifies the uploaded files and registers them together in `public.file_uploads` (`status = 'uploaded'`). Only registered files are eligible for ETL.
 
 ## ETL: landing zone → bronze → silver → gold
-After an upload is registered, the worker ([src/lib/etl/worker.ts](src/lib/etl/worker.ts)) runs in the background (`after()`), and once a day via Vercel Cron as a safety net:
+After a batch is submitted, the worker ([src/lib/etl/worker.ts](src/lib/etl/worker.ts)) runs in the background (`after()`), and once a day via Vercel Cron as a safety net:
 
 1. `etl_claim_upload()`: takes the oldest `uploaded` file (or one stuck in `processing` > 15 min; gives up after 3 attempts).
-2. Downloads and parses it ([src/lib/etl/parse.ts](src/lib/etl/parse.ts)): CSV (auto delimiter), JSON / NDJSON, TXT.
+2. Downloads and parses it ([src/lib/etl/parse.ts](src/lib/etl/parse.ts)): CSV (auto delimiter), JSON / NDJSON, TXT, or XLSX. XLSX imports the first worksheet and uses its first nonempty row as column headings.
 3. `etl_land_batch()`: writes one jsonb row per record to **`landing.raw_records`** in batches of 2000.
 4. `etl_finish_upload()`: picks the bronze table from **`landing.dataset_routes`** (regex on the file name), matches file columns to bronze columns ignoring case/punctuation (`AirlineKey` → `airline_key`), casts to the column types and inserts, all in one transaction. `replace` routes delete the bronze table's rows first; `append` routes add to it.
 
@@ -33,13 +33,15 @@ Then, in the same worker run, the **refresh** cleans and publishes everything th
    | 40 | `silver_passengers` | `silver.load_passengers()`, `quarantine.load_invalid_passengers()` |
    | 50 | `silver_corporate_sales` | `silver.load_corporate_sales()`, `quarantine.load_invalid_corporate_sales()` |
    | 60 | `silver_travel_agency_sales` | `silver.load_travel_agency_sales()`, `quarantine.load_invalid_travel_agency_sales()` |
+   | 70 | `silver_flight_status` | `silver.load_flight_status()`, `quarantine.load_invalid_flight_status()` (Kafka messages, see below) |
    | 90 | `gold_dimensions` | `gold.load_dimensions()` |
-   | 95 | `gold_facts` | `gold.load_facts()` |
+   | 93 | `gold_flight_status` | `gold.load_flight_status()` |
+   | 95 | `gold_facts` | `gold.load_facts()` (also removes dimension rows no fact uses, so it runs last) |
 
    A run starts at the first step of the earliest dataset uploaded (a new flights file re-runs flights, both sales steps and gold, because sales validate against flights). If a step fails, the run stops: earlier steps stay applied and gold keeps its last good state.
 7. `etl_finish_refresh()`: sets each upload's `pipeline_status` to `succeeded` / `failed`, and `rows_rejected` to how many of its rows validation currently sends to quarantine.
 
-The upload page polls `GET /api/uploads/status?ids=…` (backed by `etl_upload_progress()`) and shows a progress log under each file: Uploaded → Staging → Bronze → Silver (each cleaning step) → Gold → Kafka, with the time each stage finished, how long it took, row counts and how many of the file's rows were quarantined. Kafka shows "Not connected yet" until a Kafka stage exists.
+The upload page polls `GET /api/uploads/status?ids=…` (backed by `etl_upload_progress()`) and shows a progress log under each file: Uploaded → Staging → Bronze → Silver (each cleaning step) → Gold, with the time each stage finished, how long it took, row counts and how many of the file's rows were quarantined.
 
 ```sql
 -- retry a failed upload
@@ -56,6 +58,26 @@ on conflict (dataset) do update set target_table = excluded.target_table;
 Run the worker by hand: `curl -X POST -H "Authorization: Bearer $CRON_SECRET" https://<app>/api/etl/run`
 (add `?full=1` to re-run every silver and gold step even with no upload waiting, e.g. after changing a cleaning rule).
 
+## Kafka: flight-status stream → bronze → silver → gold
+Flight-status messages arrive on the Confluent Cloud topic **`flight-status`** (3 partitions, keyed by `flight_id`), one JSON object per message:
+`{"event_id": "FS-10301", "flight_id": "BA209", "flight_date": "2023-06-04", "status": "On Time", "delay_minutes": 0, "update_time": "2023-06-04T20:00:00Z"}`.
+Kafka is a source, like an upload, not a stage of one.
+
+- **Producer:** [../scripts/kafka/produce_flight_status.py](../scripts/kafka/produce_flight_status.py) replays the professor's `KAFKA_messages_airport` sheet onto the topic (see [../docs/architecture/kafka-flight-status.md](../docs/architecture/kafka-flight-status.md)).
+- **Consumer:** [src/lib/kafka/consumer.ts](src/lib/kafka/consumer.ts) runs at the start of every cron run (`/api/etl/run`) and when someone presses **Pull now** on the upload page (`POST /api/stream`). Serverless functions can't keep a consumer open, so each pull drains the topic and stops: it reads each partition's end offset, joins consumer group `kmdw-warehouse`, writes the messages to **`bronze.flight_status_events`** in chunks of 500 (`etl_ingest_flight_status()`, the raw message is kept as received, with topic, partition, offset and Kafka timestamp), and commits each chunk's offsets only after bronze has it. Bronze is unique on (topic, partition, offset), so a re-delivered message is skipped.
+- **Refresh:** new messages mark the stream pending in **`landing.stream_state`**; `etl_start_refresh()` treats a pending stream like a pending upload and starts the run at `silver_flight_status`. Cleaning rules: [../docs/data-cleaning/flight-status-cleaning-rules.md](../docs/data-cleaning/flight-status-cleaning-rules.md).
+- **Gold:** `gold.fact_flight_status` (one row per flight per day, latest status) and the views `gold.vw_flight_status`, `gold.vw_airline_punctuality`, `gold.vw_airport_punctuality`, `gold.vw_route_punctuality`.
+- **Panel:** under the upload area, "Flight status stream" (`GET /api/stream`, backed by `etl_stream_status()`) shows lag per partition, messages in bronze, events in silver, what is in quarantine and why, the on-time / delayed / cancelled split in gold, and the latest messages with what became of each.
+
+```sql
+-- where the stream stands
+select * from landing.stream_state;
+-- re-run silver and gold for the stream without new messages
+update landing.stream_state set pending = true where dataset = 'flight_status';
+-- quarantined messages still open
+select rejection_reason, count(*) from quarantine.flight_status_events where resolved_at is null group by 1;
+```
+
 ## Setup
 ```bash
 cp .env.example .env.local   # fill in the Supabase keys
@@ -68,6 +90,10 @@ In the Supabase SQL editor, apply in order:
 3. [../scripts/gold_layer.sql](../scripts/gold_layer.sql): gold star schema, load procedures and reporting views, then a first load (needs the silver layer from `scripts/silver_data_quality_fixes.sql`).
 4. [supabase/migrations/0003_pipeline_to_gold.sql](supabase/migrations/0003_pipeline_to_gold.sql): bronze lineage, pipeline steps and refresh functions.
 5. [supabase/migrations/0004_progress_timestamps.sql](supabase/migrations/0004_progress_timestamps.sql): stage timestamps and `etl_upload_progress()` for the progress log.
+6. [supabase/migrations/20261210181858_xlsx_uploads.sql](supabase/migrations/20261210181858_xlsx_uploads.sql): allow XLSX in the upload registry and the default `raw-uploads` bucket. For a custom bucket with an allowlist, add `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` to its allowed MIME types.
+7. [../scripts/flight_status_layers.sql](../scripts/flight_status_layers.sql): Kafka flight-status bronze table, Silver validation and quarantine.
+8. [../scripts/gold_layer.sql](../scripts/gold_layer.sql) again: adds `fact_flight_status` and its views, grows `dim_date` to the flight-status dates (safe to re-run).
+9. [supabase/migrations/0005_kafka_flight_status.sql](supabase/migrations/0005_kafka_flight_status.sql): stream registry, consumer functions, the two flight-status pipeline steps, refresh functions that pick up pending streams, `etl_stream_status()`.
 
 ## Environment variables
 | Name | Where |
@@ -76,3 +102,9 @@ In the Supabase SQL editor, apply in order:
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Supabase → Project Settings → API Keys (publishable / anon) |
 | `SUPABASE_SECRET_KEY` | Supabase → Project Settings → API Keys (secret / service_role). Server only. |
 | `CRON_SECRET` | Any long random string. Protects `/api/etl/run` (Vercel Cron sends it automatically). |
+| `CONFLUENT_REST_ENDPOINT` | Confluent Cloud → cluster → Cluster settings → REST endpoint (`https://pkc-….confluent.cloud:443`) |
+| `CONFLUENT_CLUSTER_ID` | Same page (`lkc-…`). Used by the health check. |
+| `CONFLUENT_API_KEY`, `CONFLUENT_API_SECRET` | A cluster API key. Works for the REST API (health check) and the Kafka protocol (consumer). |
+| `CONFLUENT_BOOTSTRAP_SERVERS` | Optional. Defaults to the REST endpoint's host on port 9092. |
+| `CONFLUENT_FLIGHT_STATUS_TOPIC` | Optional, default `flight-status`. |
+| `CONFLUENT_CONSUMER_GROUP` | Optional, default `kmdw-warehouse`. Use another group to re-read the topic from the start. |
