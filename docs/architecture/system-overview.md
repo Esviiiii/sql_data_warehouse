@@ -4,131 +4,84 @@
 
 ### 1.1 Project Purpose
 
-The Airline Data Warehouse project aims to develop a centralized data warehouse that consolidates airline-related operational and sales data from multiple data sources.
+The Airline Data Warehouse project aims to develop a centralized data warehouse that consolidates airline-related data from multiple sources into a structured and reliable environment for reporting, analysis, and decision-making.
 
-The system uses a Medallion Architecture consisting of Bronze, Silver, and Gold layers to organize the ingestion, cleaning, validation, transformation, and preparation of data for business intelligence and analytical reporting.
-
-The project also incorporates Kafka-based airport status messages to support the integration of incoming event data.
+The system uses a Medallion Architecture consisting of Bronze, Silver, and Gold layers to organize raw, cleaned, and business-ready data.
 
 ### 1.2 Business Problem
 
-Airline-related information is distributed across multiple datasets and data sources. Without a centralized data management approach, consolidating, validating, and analyzing these records can become difficult.
+Airline data is collected from different sources and formats, including CSV files and airport status messages. Without a centralized data management process, it can be difficult to maintain consistent data, validate records, track changes, and prepare reliable information for analysis.
 
-Differences in data formats, inconsistent values, duplicate records, and data quality issues may affect the reliability of reports and analytical results.
-
-The project addresses these challenges by establishing a structured data warehouse with defined data processing, validation, and auditing procedures.
+The project addresses this by establishing a structured data pipeline for data ingestion, cleaning, validation, integration, and reporting.
 
 ### 1.3 Project Objectives
 
 The project aims to:
 
-1. Consolidate airline-related operational and sales datasets into a centralized data warehouse.
-2. Implement a Medallion Architecture using Bronze, Silver, and Gold layers.
-3. Establish consistent data cleaning, validation, and transformation procedures.
-4. Integrate Kafka airport status messages into the data warehouse.
-5. Implement audit logging and administrative change management.
-6. Develop dimensional models that support business intelligence and analytical reporting.
-7. Provide reliable, structured data for visualization and decision-making.
+- Consolidate airline-related data from multiple sources.
+- Implement Bronze, Silver, and Gold data layers.
+- Establish repeatable data ingestion and transformation processes.
+- Apply data cleaning and validation rules to improve data quality.
+- Implement UPSERT operations to handle new and updated records.
+- Maintain audit logs and administrative change records for traceability.
+- Prepare structured, business-ready data for analytical reporting.
+- Support data visualization and reporting through Power BI.
 
 ### 1.4 Intended Users
 
-The intended users of the Airline Data Warehouse include:
+The intended users include:
 
-- **Data Engineers:** Manage data ingestion, transformation, validation, and pipeline execution.
-- **Database Administrators:** Manage database structures, access permissions, and data integrity.
-- **Business Analysts:** Analyze operational and sales information and develop business insights.
-- **Management and Decision-Makers:** Use dashboards and reports to monitor performance and support decisions.
+- **Data Warehouse Administrators** – manage database structures, access permissions, pipeline execution, and approved data changes.
+- **Data Engineers** – maintain ingestion processes, transformations, validation rules, and data quality procedures.
+- **Business Analysts** – use prepared warehouse data to analyze airline operations and business performance.
+- **Management and Decision-Makers** – use reports and dashboards to support operational and strategic decisions.
 
 ## 2. System Architecture
 
-### 2.1 Overall Architecture
+### 2.1 Technology Stack
 
-The Airline Data Warehouse follows a centralized data warehouse architecture based on the Medallion Architecture. It uses PostgreSQL through Supabase as its primary database platform.
+The Airline Data Warehouse uses the following technologies:
 
-The system receives data from CSV datasets and Kafka airport status messages. Data is organized into Bronze, Silver, and Gold layers to support structured data processing and analytical reporting.
+| Technology | Purpose | Implementation Status |
+|---|---|---|
+| Supabase | Hosted database platform | Implemented |
+| PostgreSQL | Central relational database | Implemented |
+| SQL | Database queries and data transformations | Implemented |
+| PL/pgSQL | Stored functions and procedures for pipeline automation | Partially implemented |
+| Apache Kafka / Confluent | Event streaming for airport status messages | Planned integration |
+| GitHub | Source control, SQL scripts, and technical documentation | Implemented |
+| Power BI | Business intelligence and data visualization | Planned integration |
 
-The architecture also incorporates an audit and change management mechanism to monitor pipeline executions and maintain traceability of administrative changes.
+### 2.2 Central Database Platform
 
-The overall data flow is:
+Supabase PostgreSQL serves as the central database environment for the Airline Data Warehouse.
 
-1. Source datasets provide the initial airline-related information.
-2. Data is ingested into the Bronze layer.
-3. Data is cleaned, validated, and standardized in the Silver layer.
-4. Processed data is prepared for dimensional modeling in the Gold layer.
-5. Gold-layer data is intended to support Power BI dashboards and analytical reporting.
+It hosts the project's database schemas, source records, transformed datasets, audit logs, and future analytical models.
 
-### 2.2 Technology Stack
+The database is organized using the following schemas:
 
-| Technology | Purpose |
-|---|---|
-| Supabase | Hosted database platform |
-| PostgreSQL | Relational database engine |
-| SQL and PL/pgSQL | Data transformation, validation, functions, and procedures |
-| Apache Kafka / Confluent | Event streaming and airport status message delivery |
-| GitHub | Source control, SQL script management, and technical documentation |
-| Power BI | Planned business intelligence and data visualization platform |
+- `bronze` – stores original source records.
+- `silver` – stores cleaned, validated, and standardized records.
+- `gold` – will store business-ready dimensional models.
+- `audit` – stores pipeline execution logs and administrative change records.
 
 ### 2.3 Component Responsibilities
 
 **Supabase and PostgreSQL**
 
-Serve as the primary database environment for storing source data, transformed records, audit logs, and analytical datasets.
+Provide the central database environment for storing and processing airline-related data.
 
-**Bronze Layer**
+**Apache Kafka / Confluent**
 
-Stores the original source records and incoming raw data.
-
-**Silver Layer**
-
-Handles data cleaning, validation, standardization, duplicate detection, and controlled record updates.
-
-**Gold Layer**
-
-Will contain business-ready dimensional models designed to support reporting and analytical queries.
-
-**Kafka / Confluent**
-
-Provides the event-streaming mechanism for airport status messages. Its integration with the database ingestion process is subject to implementation and testing.
-
-**Audit and Change Management**
-
-Maintains pipeline execution records and supports administrative airline change requests, including approval and rejection procedures.
+Will provide event-streaming capabilities for airport status messages. Incoming messages will eventually be processed and stored in the central PostgreSQL database.
 
 **GitHub**
 
-Maintains project documentation, SQL scripts, test resources, and version history.
+Maintains SQL scripts, project documentation, test resources, and version history.
 
 **Power BI**
 
-Will connect to prepared analytical datasets to provide dashboards, visualizations, and business insights.
-
-### 2.4 Data Flow Between Components
-
-The system follows this general processing flow:
-
-1. **Data Sources:** CSV datasets and Kafka airport status messages serve as the system's data inputs.
-2. **Data Ingestion:** Source records are loaded into the database's Bronze layer.
-3. **Data Processing:** SQL and PL/pgSQL processes clean, validate, and standardize records.
-4. **Data Storage:** Validated records are maintained in the Silver layer, with audit records tracking relevant operations.
-5. **Analytical Preparation:** Processed data will be organized into dimensional models in the Gold layer.
-6. **Reporting:** Power BI will use the prepared datasets for reporting and visualization.
-
-### 2.5 Architecture Implementation Status
-
-| Component | Status |
-|---|---|
-| Supabase PostgreSQL environment | Implemented |
-| Bronze, Silver, and Gold schemas | Created |
-| Bronze source tables | Implemented |
-| Silver Airlines cleaning | Implemented and validated |
-| Audit schema and pipeline logs | Implemented |
-| Airline change approval workflow | Implemented and tested |
-| Automated Airlines UPSERT pipeline | Under development |
-| Approved override mechanism | Planned |
-| Kafka-to-database integration | Planned |
-| Gold dimensional models | Pending |
-| Power BI integration | Pending |
-
+Will connect to prepared Gold-layer datasets to provide dashboards, visualizations, and analytical reports.
 ## 3. Data Sources
 - Airlines
 - Airports
