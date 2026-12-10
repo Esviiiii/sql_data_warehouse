@@ -1,1 +1,115 @@
+# Passengers — Data Cleaning Rules
 
+## 1. Overview
+
+This document describes the cleaning and validation rules applied to the Passengers dataset before loading it into the Silver layer.
+
+The objective is to ensure that passenger records contain valid identifiers and complete required information.
+
+## 2. Source and Target
+
+- Source: `bronze.passengers`
+- Target: `silver.passengers_clean`
+- Cleaning function: `silver.get_clean_passengers()`
+- Loading procedure: `silver.load_passengers()`
+
+## 3. Cleaning Rules
+
+### Rule 1: Passenger Key Validation
+
+- Passenger keys must not be NULL or empty.
+- Leading and trailing spaces are removed using `TRIM()`.
+- Passenger keys must follow the expected format: `P` followed by numeric characters.
+- Records with invalid passenger key formats are excluded from the clean dataset.
+
+### Rule 2: Full Name Validation
+
+- Full names must not be NULL or empty.
+- Leading and trailing spaces are removed using `TRIM()`.
+- Records without a passenger name are excluded.
+
+### Rule 3: Email Validation
+
+- Email fields must not be NULL or empty.
+- Leading and trailing spaces are removed using `TRIM()`.
+- Records without an email address are excluded.
+
+Note: The current validation checks for missing or blank emails. It does not establish that every email address is deliverable or follows every possible email-address standard.
+
+### Rule 4: Loyalty Status Validation
+
+- Loyalty status must not be NULL or empty.
+- Leading and trailing spaces are removed using `TRIM()`.
+- Records without a loyalty status are excluded.
+
+### Rule 5: Accidental Header and Corrupted Records
+
+- Accidental column-header rows are excluded from the cleaned dataset.
+- Corrupted or non-passenger rows are excluded when they fail the required field or passenger key checks.
+- Rejection reasons are recorded for quarantined records.
+
+## 4. Quarantine Handling
+
+Records that fail the cleaning rules are excluded from `silver.passengers_clean` and retained in the quarantine table.
+
+The quarantine records include:
+
+- `quarantine_id`
+- `passenger_key`
+- `full_name`
+- `email`
+- `loyalty_status`
+- `rejection_reason`
+- `quarantined_at`
+
+### Observed Quarantine Issues
+
+A total of 13 records were quarantined.
+
+Examples of identified issues include:
+
+| Example | Issue |
+|---|---|
+| `P1L1592` | Invalid passenger key |
+| `P1VII-1798` | Invalid passenger key |
+| `P1P1937` | Invalid passenger key |
+| `P2Note: 2758` | Invalid passenger key |
+| `Vertical split` | Corrupted/non-passenger record |
+| `Coffee spill` | Corrupted/non-passenger record |
+| `PassengerKey` | Accidental column-header row |
+
+Some quarantined records contain multiple rejection reasons, including missing passenger name, email, and loyalty status.
+
+## 5. Loading Strategy
+
+The cleaned records are loaded using an UPSERT operation.
+
+The procedure handles records as follows:
+
+- New passenger key: INSERT a new record.
+- Existing passenger key with changed information: UPDATE the existing record.
+- Existing passenger key with unchanged information: No update is performed.
+
+The passenger key is used to identify existing records and prevent duplicate entries.
+
+## 6. Validation Results
+
+After loading, the following checks were performed on `silver.passengers_clean`.
+
+| Validation | Expected Result | Actual Result |
+|---|---:|---:|
+| Total passenger records | 2,818 | 2,818 |
+| Unique passenger keys | 2,818 | 2,818 |
+| Missing full names | 0 | 0 |
+| Missing emails | 0 | 0 |
+| Missing loyalty statuses | 0 | 0 |
+
+The cleaning function also returned zero duplicate passenger keys.
+
+## 7. Final Result
+
+The Passengers dataset successfully passed the initial Silver layer cleaning and validation process.
+
+A total of 2,818 passenger records were retained in the Silver table, while 13 problematic records were excluded and preserved in quarantine for traceability.
+
+The resulting dataset is ready for subsequent integration and dimensional modeling, subject to future relationship and business-rule validations.
