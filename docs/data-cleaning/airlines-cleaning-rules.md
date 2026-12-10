@@ -183,3 +183,43 @@ NULL-safe comparison is performed using PostgreSQL's `IS DISTINCT FROM` operator
 **Result:** All 39 incoming records matched their existing cleaned Silver records. No changes were necessary.
 
 **Status:** Comparison logic tested successfully. Automated incremental loading is not yet implemented.
+
+## Data Loading and Change Management Policy
+
+### UPSERT Strategy
+
+The Airlines pipeline will use an UPSERT strategy when loading records from `bronze.airlines` into `silver.airlines_clean`.
+
+- New airline records will be inserted.
+- Existing records with the same `airline_key` will be checked for changes.
+- Updated source information will be reflected in the Silver layer, subject to the approved-change policy.
+
+### Approved Manual Changes
+
+Administrator-approved changes must be preserved and must not be silently overwritten by subsequent automated pipeline executions.
+
+To achieve this, approved manual changes will be maintained separately from the original Bronze source records.
+
+The pipeline will:
+
+1. Read the original airline records from Bronze.
+2. Apply the documented cleaning and standardization rules.
+3. Identify new and changed records.
+4. Apply approved manual overrides where applicable.
+5. Load the resulting records into Silver.
+6. Record pipeline execution details in the audit logs.
+
+### Source of Truth
+
+- Bronze retains the original source data.
+- Silver contains cleaned and standardized data.
+- Approved manual overrides are maintained separately and applied during the Silver transformation process.
+- Audit records provide traceability for pipeline executions and administrative changes.
+
+### Important Design Rule
+
+Automated pipeline executions must not silently reverse administrator-approved changes. Any override must remain traceable, including the approved value, administrator, approval date, and affected airline key.
+
+### Implementation Status
+
+This policy is an agreed design decision. The separate override mechanism and its integration into the automated UPSERT procedure are still pending implementation and testing.
