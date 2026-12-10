@@ -223,3 +223,55 @@ Automated pipeline executions must not silently reverse administrator-approved c
 ### Implementation Status
 
 This policy is an agreed design decision. The separate override mechanism and its integration into the automated UPSERT procedure are still pending implementation and testing.
+
+## 7. Data Loading and Change Management Policy
+
+### 7.1 UPSERT Strategy
+
+The Airlines pipeline will use an UPSERT strategy to synchronize records from `bronze.airlines` into `silver.airlines_clean`.
+
+The pipeline must handle the following scenarios:
+
+- **New record:** Insert the airline into Silver.
+- **Existing record with changes:** Update the Silver record using the latest cleaned source values.
+- **Unchanged record:** Retain the existing Silver record without unnecessary updates.
+
+The `airline_key` will serve as the matching key.
+
+### 7.2 Approved Manual Changes
+
+Administrator-approved changes must be preserved during subsequent automated pipeline executions.
+
+To prevent approved changes from being overwritten, the system will maintain a separate approved-override mechanism.
+
+The override records should include:
+
+- Airline key
+- Approved airline name
+- Approved alliance
+- Administrator who approved the change
+- Approval timestamp
+- Related change request
+
+### 7.3 Data Authority
+
+The system will follow these responsibilities:
+
+| Component | Responsibility |
+|---|---|
+| Bronze | Preserve original source records |
+| Silver | Store cleaned and standardized records |
+| Approved overrides | Preserve authorized manual changes |
+| Audit | Maintain execution and change history |
+
+During processing, the pipeline will apply approved overrides after the Bronze data has been cleaned and validated.
+
+### 7.4 Implementation Status
+
+**Design decision:** Approved manual changes must not be silently overwritten by automated pipeline executions.
+
+**Pending implementation:**
+- Create the approved-override table.
+- Integrate overrides into the Airlines pipeline.
+- Implement UPSERT logic.
+- Test new, changed, unchanged, and overridden records.
