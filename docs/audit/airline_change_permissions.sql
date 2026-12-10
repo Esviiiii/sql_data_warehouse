@@ -1,1 +1,7 @@
+REVOKE EXECUTE
+ON FUNCTION audit.approve_airline_change(UUID, TEXT, TEXT)
+FROM PUBLIC;
 
+REVOKE EXECUTE
+ON FUNCTION audit.reject_airline_change(UUID, TEXT, TEXT)
+FROM PUBLIC;
