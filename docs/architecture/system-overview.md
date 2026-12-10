@@ -1,10 +1,45 @@
 # Airline Data Warehouse – System Overview
 
+# Airline Data Warehouse – System Overview
+
 ## 1. Project Overview
-- Project purpose
-- Business problem
-- Project objectives
-- Intended users
+
+### 1.1 Project Purpose
+
+The Airline Data Warehouse project aims to develop a centralized data warehouse that consolidates airline-related operational and sales data from multiple data sources.
+
+The system uses a Medallion Architecture consisting of Bronze, Silver, and Gold layers to organize the ingestion, cleaning, validation, transformation, and preparation of data for business intelligence and analytical reporting.
+
+The project also incorporates Kafka-based airport status messages to support the integration of incoming event data.
+
+### 1.2 Business Problem
+
+Airline-related information is distributed across multiple datasets and data sources. Without a centralized data management approach, consolidating, validating, and analyzing these records can become difficult.
+
+Differences in data formats, inconsistent values, duplicate records, and data quality issues may affect the reliability of reports and analytical results.
+
+The project addresses these challenges by establishing a structured data warehouse with defined data processing, validation, and auditing procedures.
+
+### 1.3 Project Objectives
+
+The project aims to:
+
+1. Consolidate airline-related operational and sales datasets into a centralized data warehouse.
+2. Implement a Medallion Architecture using Bronze, Silver, and Gold layers.
+3. Establish consistent data cleaning, validation, and transformation procedures.
+4. Integrate Kafka airport status messages into the data warehouse.
+5. Implement audit logging and administrative change management.
+6. Develop dimensional models that support business intelligence and analytical reporting.
+7. Provide reliable, structured data for visualization and decision-making.
+
+### 1.4 Intended Users
+
+The intended users of the Airline Data Warehouse include:
+
+- **Data Engineers:** Manage data ingestion, transformation, validation, and pipeline execution.
+- **Database Administrators:** Manage database structures, access permissions, and data integrity.
+- **Business Analysts:** Analyze operational and sales information and develop business insights.
+- **Management and Decision-Makers:** Use dashboards and reports to monitor performance and support decisions.
 
 ## 2. System Architecture
 - Overall architecture diagram
