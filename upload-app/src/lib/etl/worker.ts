@@ -1,6 +1,6 @@
 import "server-only";
 import { getSupabaseAdmin } from "@/lib/supabase-server";
-import { batches, parseFile } from "@/lib/etl/parse";
+import { batches, parseFile, parseWorkbook } from "@/lib/etl/parse";
 
 /** Records per landing RPC call; keeps each request well under PostgREST's body limit. */
 const LAND_BATCH_SIZE = 2000;
@@ -93,10 +93,12 @@ async function processUpload(upload: ClaimedUpload): Promise<UploadResult> {
   try {
     const { data: blob, error: dlError } = await supabase.storage.from(upload.bucket).download(upload.storage_path);
     if (dlError || !blob) throw new Error(`Download failed: ${dlError?.message ?? "empty response"}`);
-    const text = await blob.text();
+    const records = upload.file_type === "xlsx"
+      ? await parseWorkbook(blob)
+      : parseFile(await blob.text(), upload.file_type);
 
     let landed = 0;
-    for (const batch of batches(parseFile(text, upload.file_type), LAND_BATCH_SIZE)) {
+    for (const batch of batches(records, LAND_BATCH_SIZE)) {
       const { error } = await supabase.rpc("etl_land_batch", {
         p_upload_id: upload.id,
         p_first_row: landed + 1,

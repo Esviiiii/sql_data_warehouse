@@ -1,17 +1,17 @@
 # KMDW Document Upload
 
-Next.js app for uploading CSV / JSON / TXT files into Supabase Storage, where the ETL pipeline picks them up.
+Next.js app for uploading CSV, JSON, TXT, and XLSX files into Supabase Storage, where the ETL pipeline picks them up.
 
 ## How uploads work
 1. Browser → `POST /api/uploads` — validates name/size/type, returns a signed upload URL (server uses the secret key).
-2. Browser uploads the file **directly** to Supabase Storage bucket `raw-uploads` (no Vercel 4.5 MB body limit; up to 50 MB).
-3. Browser → `POST /api/uploads/complete` — confirms the object exists and inserts a row in `public.file_uploads` (`status = 'uploaded'`) for the ETL. If the table doesn't exist yet, the upload still succeeds.
+2. Browser uploads each file **directly** to Supabase Storage bucket `raw-uploads` (up to 50 MB per file). Users can add more files while the uploaded files wait for submission.
+3. **Submit** → `POST /api/uploads/complete` verifies the uploaded files and registers them together in `public.file_uploads` (`status = 'uploaded'`). Only registered files are eligible for ETL.
 
 ## ETL: landing zone → bronze → silver → gold
-After an upload is registered, the worker ([src/lib/etl/worker.ts](src/lib/etl/worker.ts)) runs in the background (`after()`), and once a day via Vercel Cron as a safety net:
+After a batch is submitted, the worker ([src/lib/etl/worker.ts](src/lib/etl/worker.ts)) runs in the background (`after()`), and once a day via Vercel Cron as a safety net:
 
 1. `etl_claim_upload()`: takes the oldest `uploaded` file (or one stuck in `processing` > 15 min; gives up after 3 attempts).
-2. Downloads and parses it ([src/lib/etl/parse.ts](src/lib/etl/parse.ts)): CSV (auto delimiter), JSON / NDJSON, TXT.
+2. Downloads and parses it ([src/lib/etl/parse.ts](src/lib/etl/parse.ts)): CSV (auto delimiter), JSON / NDJSON, TXT, or XLSX. XLSX imports the first worksheet and uses its first nonempty row as column headings.
 3. `etl_land_batch()`: writes one jsonb row per record to **`landing.raw_records`** in batches of 2000.
 4. `etl_finish_upload()`: picks the bronze table from **`landing.dataset_routes`** (regex on the file name), matches file columns to bronze columns ignoring case/punctuation (`AirlineKey` → `airline_key`), casts to the column types and inserts, all in one transaction. `replace` routes delete the bronze table's rows first; `append` routes add to it.
 
@@ -56,6 +56,7 @@ on conflict (dataset) do update set target_table = excluded.target_table;
 Run the worker by hand: `curl -X POST -H "Authorization: Bearer $CRON_SECRET" https://<app>/api/etl/run`
 (add `?full=1` to re-run every silver and gold step even with no upload waiting, e.g. after changing a cleaning rule).
 
+
 ## Setup
 ```bash
 cp .env.example .env.local   # fill in the Supabase keys
@@ -68,6 +69,7 @@ In the Supabase SQL editor, apply in order:
 3. [../scripts/gold_layer.sql](../scripts/gold_layer.sql): gold star schema, load procedures and reporting views, then a first load (needs the silver layer from `scripts/silver_data_quality_fixes.sql`).
 4. [supabase/migrations/0003_pipeline_to_gold.sql](supabase/migrations/0003_pipeline_to_gold.sql): bronze lineage, pipeline steps and refresh functions.
 5. [supabase/migrations/0004_progress_timestamps.sql](supabase/migrations/0004_progress_timestamps.sql): stage timestamps and `etl_upload_progress()` for the progress log.
+6. [supabase/migrations/20261210181858_xlsx_uploads.sql](supabase/migrations/20261210181858_xlsx_uploads.sql): allow XLSX in the upload registry and the default `raw-uploads` bucket. For a custom bucket with an allowlist, add `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` to its allowed MIME types.
 
 ## Environment variables
 | Name | Where |
