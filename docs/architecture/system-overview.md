@@ -48,7 +48,7 @@ The Airline Data Warehouse uses the following technologies:
 | PostgreSQL | Central relational database | Implemented |
 | SQL | Database queries and data transformations | Implemented |
 | PL/pgSQL | Stored functions and procedures for pipeline automation | Partially implemented |
-| Apache Kafka / Confluent | Event streaming for airport status messages | Planned integration |
+| Apache Kafka / Confluent | Event streaming for airport status messages | Implemented |
 | GitHub | Source control, SQL scripts, and technical documentation | Implemented |
 | Power BI | Business intelligence and data visualization | Planned integration |
 
@@ -73,7 +73,7 @@ Provide the central database environment for storing and processing airline-rela
 
 **Apache Kafka / Confluent**
 
-Will provide event-streaming capabilities for airport status messages. Incoming messages will eventually be processed and stored in the central PostgreSQL database.
+Carries the flight-status messages on the Confluent Cloud topic `flight-status`. A consumer in the upload app writes them to `bronze.flight_status_events`; the refresh cleans them into Silver and builds `gold.fact_flight_status`. See [kafka-flight-status.md](kafka-flight-status.md).
 
 **GitHub**
 

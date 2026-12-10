@@ -486,7 +486,7 @@ function totalTime(progress: UploadProgress) {
   return formatDuration(Math.max(...ends) - Date.parse(start));
 }
 
-/** Summary line plus a timeline: Uploaded → Staging → Bronze → Silver → Gold → Kafka. */
+/** Summary line plus a timeline: Uploaded → Staging → Bronze → Silver → Gold. */
 function PipelineProgress({ progress, uploadMs }: { progress?: UploadProgress; uploadMs?: number }) {
   const summary = progress?.summary ?? { text: "Waiting to load…", tone: "muted" as const };
   const total = progress && totalTime(progress);

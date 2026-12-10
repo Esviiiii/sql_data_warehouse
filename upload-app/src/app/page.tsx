@@ -1,5 +1,6 @@
 import Dropzone from "@/components/Dropzone";
 import StatusBar from "@/components/StatusBar";
+import StreamPanel from "@/components/StreamPanel";
 
 export default function Home() {
   return (
@@ -18,6 +19,7 @@ export default function Home() {
         <section aria-label="Upload files">
           <Dropzone />
         </section>
+        <StreamPanel />
       </main>
     </div>
   );

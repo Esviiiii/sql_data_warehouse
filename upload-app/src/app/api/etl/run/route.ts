@@ -4,7 +4,8 @@ import { runEtl } from "@/lib/etl/worker";
 export const maxDuration = 300;
 
 /**
- * Runs the pipeline: every waiting upload into bronze, then the silver/quarantine and gold refresh.
+ * Runs the pipeline: new Kafka flight-status messages and every waiting upload into bronze, then the
+ * silver/quarantine and gold refresh.
  * Called by Vercel Cron (GET, sends `Authorization: Bearer $CRON_SECRET`) or manually:
  *   curl -X POST -H "Authorization: Bearer $CRON_SECRET" https://<app>/api/etl/run
  * Add `?full=1` to re-run every silver and gold step even when no upload is waiting.
@@ -21,9 +22,9 @@ async function handle(request: Request) {
 
   try {
     const full = new URL(request.url).searchParams.get("full") === "1";
-    const { uploads, refreshes } = await runEtl({ budgetMs: 240_000, full });
+    const { stream, uploads, refreshes } = await runEtl({ budgetMs: 240_000, full, stream: true });
     return Response.json(
-      { processed: uploads.length, uploads, refreshes },
+      { processed: uploads.length, stream, uploads, refreshes },
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (err) {

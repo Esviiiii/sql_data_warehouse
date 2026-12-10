@@ -1,5 +1,7 @@
 /**
- * Upload progress timeline: Uploaded → Staging → Bronze → Silver → Gold → Kafka.
+ * Upload progress timeline: Uploaded → Staging → Bronze → Silver → Gold.
+ * Kafka is a source, not a stage of an upload: flight-status messages have their own panel
+ * (components/StreamPanel.tsx).
  * Built on the server from public.etl_upload_progress(); the upload page only renders it.
  * No server-only imports, so the client can import the types.
  */
@@ -70,8 +72,10 @@ const STEP_LABELS: Record<string, string> = {
   silver_passengers: "Passengers",
   silver_corporate_sales: "Corporate sales",
   silver_travel_agency_sales: "Travel agency sales",
+  silver_flight_status: "Flight status (Kafka)",
   gold_dimensions: "Dimensions",
-  gold_facts: "Fact table",
+  gold_flight_status: "Flight status fact",
+  gold_facts: "Sales fact",
 };
 
 const n = (v: number | null | undefined) => (v ?? 0).toLocaleString("en-US");
@@ -126,13 +130,11 @@ export function buildProgress(r: RawUploadProgress): UploadProgress {
     if (facts?.detail) gold.detail = facts.detail.replace("rows in table", "sales in the fact table");
   }
 
-  const kafka: Stage = { key: "kafka", label: "Kafka", state: "unavailable", detail: "Not connected yet" };
-
   return {
     id: r.id,
     summary: summarize(r),
     settled: isSettled(r),
-    stages: [uploaded, staging, bronze, silver, gold, kafka],
+    stages: [uploaded, staging, bronze, silver, gold],
   };
 }
 
