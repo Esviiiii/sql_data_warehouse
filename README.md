@@ -171,3 +171,5 @@ Project: Airline Data Warehouse
 Purpose: Airline Business and Operations Analytics
 Repository: sql_data_warehouse
 Status: Under Development
+
+Deployment test after making repository public.
