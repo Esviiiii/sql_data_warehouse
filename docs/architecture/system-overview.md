@@ -1,7 +1,5 @@
 # Airline Data Warehouse – System Overview
 
-# Airline Data Warehouse – System Overview
-
 ## 1. Project Overview
 
 ### 1.1 Project Purpose
