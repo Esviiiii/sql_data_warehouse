@@ -5,6 +5,17 @@ import { CONTENT_TYPES, MAX_FILE_BYTES, getExtension, isAllowedExtension, valida
 
 type Status = "uploading" | "done" | "failed" | "rejected";
 
+/** A row of public.file_uploads, as /api/uploads/status returns it. */
+interface PipelineRow {
+  id: string;
+  status: "uploaded" | "processing" | "landed" | "processed" | "failed";
+  error: string | null;
+  rows_loaded: number | null;
+  pipeline_status: "pending" | "running" | "succeeded" | "failed" | "skipped" | null;
+  rows_rejected: number | null;
+  pipeline_error: string | null;
+}
+
 interface UploadItem {
   id: string;
   file: File;
@@ -12,6 +23,43 @@ interface UploadItem {
   loaded: number;
   startedAt: number;
   error?: string;
+  /** file_uploads.id once the server registered the upload for the ETL */
+  uploadId?: string;
+  pipeline?: PipelineRow;
+}
+
+const POLL_MS = 3000;
+/** Stop watching after this long; the daily cron may pick a file up much later. */
+const POLL_FOR_MS = 15 * 60 * 1000;
+
+function isSettled(p?: PipelineRow) {
+  if (!p) return false;
+  if (p.status === "failed" || p.status === "landed") return true;
+  return p.pipeline_status === "succeeded" || p.pipeline_status === "failed" || p.pipeline_status === "skipped";
+}
+
+/** Where the file is in upload → bronze → silver → gold, in words. */
+function pipelineStage(p?: PipelineRow): { text: string; tone: "muted" | "ok" | "bad" } {
+  if (!p || p.status === "uploaded") return { text: "Waiting to load…", tone: "muted" };
+  if (p.status === "processing") return { text: "Loading into bronze…", tone: "muted" };
+  if (p.status === "failed") return { text: `Load failed: ${p.error ?? "unknown error"}`, tone: "bad" };
+  if (p.status === "landed") return { text: "Kept in landing: no bronze table for this file yet", tone: "muted" };
+  const rows = `${(p.rows_loaded ?? 0).toLocaleString()} rows`;
+  switch (p.pipeline_status) {
+    case "succeeded": {
+      const rejected = p.rows_rejected ?? 0;
+      return {
+        text: rejected > 0 ? `${rows} · ${rejected.toLocaleString()} quarantined · in Gold` : `${rows} · in Gold`,
+        tone: "ok",
+      };
+    }
+    case "failed":
+      return { text: `Cleaning failed: ${p.pipeline_error ?? "unknown error"}`, tone: "bad" };
+    case "skipped":
+      return { text: `${rows} in bronze`, tone: "ok" };
+    default:
+      return { text: `${rows} in bronze · cleaning into silver and gold…`, tone: "muted" };
+  }
 }
 
 const TYPE_STYLES: Record<string, { badge: string; bar: string }> = {
@@ -36,7 +84,11 @@ function timeLeft(item: UploadItem) {
 }
 
 /** Ask the server for a signed upload URL, PUT the file to Supabase with progress, then register it. */
-function uploadFile(file: File, onProgress: (loaded: number) => void, signal: AbortSignal): Promise<void> {
+function uploadFile(
+  file: File,
+  onProgress: (loaded: number) => void,
+  signal: AbortSignal,
+): Promise<string | undefined> {
   return (async () => {
     const signRes = await fetch("/api/uploads", {
       method: "POST",
@@ -81,6 +133,8 @@ function uploadFile(file: File, onProgress: (loaded: number) => void, signal: Ab
     });
     const done = await doneRes.json().catch(() => ({}));
     if (!doneRes.ok) throw new Error(done.error ?? "The file uploaded but couldn't be registered.");
+    // No id when the ETL tables don't exist yet: the file is stored but nothing will process it.
+    return done.recorded ? (done.id as string) : undefined;
   })();
 }
 
@@ -102,10 +156,10 @@ export default function Dropzone() {
     (id: string, file: File) => {
       const controller = new AbortController();
       controllers.current.set(id, controller);
-      patch(id, { status: "uploading", loaded: 0, startedAt: Date.now(), error: undefined });
+      patch(id, { status: "uploading", loaded: 0, startedAt: Date.now(), error: undefined, uploadId: undefined, pipeline: undefined });
       uploadFile(file, (loaded) => patch(id, { loaded }), controller.signal)
-        .then(() => {
-          patch(id, { status: "done", loaded: file.size });
+        .then((uploadId) => {
+          patch(id, { status: "done", loaded: file.size, uploadId });
           setAnnouncement(`${file.name} uploaded.`);
         })
         .catch((err: unknown) => {
@@ -151,6 +205,41 @@ export default function Dropzone() {
     const t = setInterval(() => tick((n) => n + 1), 1000);
     return () => clearInterval(t);
   }, [uploading]);
+
+  // Follow each registered upload through bronze, silver and gold until it settles.
+  const pollIds = items
+    .filter((i) => i.status === "done" && i.uploadId && !isSettled(i.pipeline))
+    .map((i) => i.uploadId)
+    .join(",");
+  useEffect(() => {
+    if (!pollIds) return;
+    let cancelled = false;
+    const since = Date.now();
+    const poll = async () => {
+      if (Date.now() - since > POLL_FOR_MS) return clearInterval(t);
+      try {
+        const res = await fetch(`/api/uploads/status?ids=${pollIds}`, { cache: "no-store" });
+        if (!res.ok) return;
+        const { uploads } = (await res.json()) as { uploads: PipelineRow[] };
+        if (cancelled) return;
+        const byId = new Map(uploads.map((u) => [u.id, u]));
+        setItems((prev) =>
+          prev.map((it) => {
+            const row = it.uploadId ? byId.get(it.uploadId) : undefined;
+            return row ? { ...it, pipeline: row } : it;
+          }),
+        );
+      } catch {
+        // Network hiccup: try again on the next tick.
+      }
+    };
+    const t = setInterval(poll, POLL_MS);
+    void poll();
+    return () => {
+      cancelled = true;
+      clearInterval(t);
+    };
+  }, [pollIds]);
 
   useEffect(() => {
     const map = controllers.current;
@@ -293,6 +382,7 @@ function FileRow({ item, onRetry, onRemove }: { item: UploadItem; onRetry: () =>
           )}
           {bad && item.error}
         </p>
+        {item.status === "done" && item.uploadId && <PipelineLine pipeline={item.pipeline} />}
 
         {(item.status === "uploading" || item.status === "failed") && (
           <div
@@ -311,6 +401,16 @@ function FileRow({ item, onRetry, onRemove }: { item: UploadItem; onRetry: () =>
         )}
       </div>
     </li>
+  );
+}
+
+function PipelineLine({ pipeline }: { pipeline?: PipelineRow }) {
+  const stage = pipelineStage(pipeline);
+  const tone = stage.tone === "bad" ? "text-danger" : stage.tone === "ok" ? "text-csv" : "text-muted";
+  return (
+    <p className={`mt-0.5 text-xs ${tone}`} title={stage.text}>
+      {stage.text}
+    </p>
   );
 }
 
