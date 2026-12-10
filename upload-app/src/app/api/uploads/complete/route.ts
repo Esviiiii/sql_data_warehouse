@@ -1,7 +1,12 @@
+import { after } from "next/server";
+import { runEtl } from "@/lib/etl/worker";
 import { getSupabaseAdmin } from "@/lib/supabase-server";
 import { CONTENT_TYPES, STORAGE_BUCKET, getExtension, isAllowedExtension } from "@/lib/upload-config";
 
 const UPLOADS_TABLE = "file_uploads";
+
+// The ETL worker runs after the response is sent (see `after` below) and shares this limit.
+export const maxDuration = 300;
 
 /**
  * Step 2 of an upload: confirm the object landed in Storage and register it for the ETL.
@@ -50,6 +55,14 @@ export async function POST(request: Request) {
       console.warn(`Could not record upload in ${UPLOADS_TABLE}:`, insertError.message);
       return Response.json({ path, recorded: false, note: insertError.message });
     }
+    // Land the file and load it into bronze right away; the cron in vercel.json is the safety net.
+    after(async () => {
+      try {
+        await runEtl({ budgetMs: 240_000 });
+      } catch (err) {
+        console.error("[etl] post-upload run failed", err);
+      }
+    });
     return Response.json({ path, recorded: true, id: row.id });
   } catch (err) {
     console.error("complete upload failed", err);
