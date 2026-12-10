@@ -39,7 +39,7 @@ Then, in the same worker run, the **refresh** cleans and publishes everything th
    A run starts at the first step of the earliest dataset uploaded (a new flights file re-runs flights, both sales steps and gold, because sales validate against flights). If a step fails, the run stops: earlier steps stay applied and gold keeps its last good state.
 7. `etl_finish_refresh()`: sets each upload's `pipeline_status` to `succeeded` / `failed`, and `rows_rejected` to how many of its rows validation currently sends to quarantine.
 
-The upload page polls `GET /api/uploads/status?ids=…` and shows each file's progress: loading → in bronze → cleaning → in Gold (with its quarantined row count).
+The upload page polls `GET /api/uploads/status?ids=…` (backed by `etl_upload_progress()`) and shows a progress log under each file: Uploaded → Staging → Bronze → Silver (each cleaning step) → Gold → Kafka, with the time each stage finished, how long it took, row counts and how many of the file's rows were quarantined. Kafka shows "Not connected yet" until a Kafka stage exists.
 
 ```sql
 -- retry a failed upload
@@ -67,6 +67,7 @@ In the Supabase SQL editor, apply in order:
 2. [supabase/migrations/0002_landing_zone_etl.sql](supabase/migrations/0002_landing_zone_etl.sql): `landing` schema + ETL functions (needs the bronze tables from `scripts/ddl_bronze_layer`).
 3. [../scripts/gold_layer.sql](../scripts/gold_layer.sql): gold star schema, load procedures and reporting views, then a first load (needs the silver layer from `scripts/silver_data_quality_fixes.sql`).
 4. [supabase/migrations/0003_pipeline_to_gold.sql](supabase/migrations/0003_pipeline_to_gold.sql): bronze lineage, pipeline steps and refresh functions.
+5. [supabase/migrations/0004_progress_timestamps.sql](supabase/migrations/0004_progress_timestamps.sql): stage timestamps and `etl_upload_progress()` for the progress log.
 
 ## Environment variables
 | Name | Where |

@@ -1,10 +1,11 @@
 import { getSupabaseAdmin } from "@/lib/supabase-server";
+import { buildProgress, type RawUploadProgress } from "@/lib/pipeline-progress";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_IDS = 50;
 
 /**
- * Pipeline progress of uploads registered by /api/uploads/complete.
+ * Progress timeline of uploads registered by /api/uploads/complete.
  *   GET /api/uploads/status?ids=<uuid>,<uuid>
  * Only the ids the browser already holds are answered; nothing is listed.
  */
@@ -17,12 +18,10 @@ export async function GET(request: Request) {
   if (ids.length === 0) return Response.json({ error: "Pass ids=<uuid>[,<uuid>…]." }, { status: 400 });
 
   try {
-    const { data, error } = await getSupabaseAdmin()
-      .from("file_uploads")
-      .select("id, status, error, dataset, target_table, rows_loaded, pipeline_status, rows_rejected, pipeline_error")
-      .in("id", ids);
+    const { data, error } = await getSupabaseAdmin().rpc("etl_upload_progress", { p_ids: ids });
     if (error) throw error;
-    return Response.json({ uploads: data ?? [] }, { headers: { "Cache-Control": "no-store" } });
+    const uploads = ((data as RawUploadProgress[] | null) ?? []).map(buildProgress);
+    return Response.json({ uploads }, { headers: { "Cache-Control": "no-store" } });
   } catch (err) {
     console.error("upload status failed", err);
     const message = err instanceof Error ? err.message : "Could not read upload status.";

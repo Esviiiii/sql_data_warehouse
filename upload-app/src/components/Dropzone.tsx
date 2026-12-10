@@ -2,19 +2,9 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { CONTENT_TYPES, MAX_FILE_BYTES, getExtension, isAllowedExtension, validateFile } from "@/lib/upload-config";
+import type { Stage, StageState, UploadProgress } from "@/lib/pipeline-progress";
 
 type Status = "uploading" | "done" | "failed" | "rejected";
-
-/** A row of public.file_uploads, as /api/uploads/status returns it. */
-interface PipelineRow {
-  id: string;
-  status: "uploaded" | "processing" | "landed" | "processed" | "failed";
-  error: string | null;
-  rows_loaded: number | null;
-  pipeline_status: "pending" | "running" | "succeeded" | "failed" | "skipped" | null;
-  rows_rejected: number | null;
-  pipeline_error: string | null;
-}
 
 interface UploadItem {
   id: string;
@@ -23,44 +13,16 @@ interface UploadItem {
   loaded: number;
   startedAt: number;
   error?: string;
+  /** Browser → Storage transfer time */
+  uploadMs?: number;
   /** file_uploads.id once the server registered the upload for the ETL */
   uploadId?: string;
-  pipeline?: PipelineRow;
+  progress?: UploadProgress;
 }
 
 const POLL_MS = 3000;
 /** Stop watching after this long; the daily cron may pick a file up much later. */
 const POLL_FOR_MS = 15 * 60 * 1000;
-
-function isSettled(p?: PipelineRow) {
-  if (!p) return false;
-  if (p.status === "failed" || p.status === "landed") return true;
-  return p.pipeline_status === "succeeded" || p.pipeline_status === "failed" || p.pipeline_status === "skipped";
-}
-
-/** Where the file is in upload → bronze → silver → gold, in words. */
-function pipelineStage(p?: PipelineRow): { text: string; tone: "muted" | "ok" | "bad" } {
-  if (!p || p.status === "uploaded") return { text: "Waiting to load…", tone: "muted" };
-  if (p.status === "processing") return { text: "Loading into bronze…", tone: "muted" };
-  if (p.status === "failed") return { text: `Load failed: ${p.error ?? "unknown error"}`, tone: "bad" };
-  if (p.status === "landed") return { text: "Kept in landing: no bronze table for this file yet", tone: "muted" };
-  const rows = `${(p.rows_loaded ?? 0).toLocaleString()} rows`;
-  switch (p.pipeline_status) {
-    case "succeeded": {
-      const rejected = p.rows_rejected ?? 0;
-      return {
-        text: rejected > 0 ? `${rows} · ${rejected.toLocaleString()} quarantined · in Gold` : `${rows} · in Gold`,
-        tone: "ok",
-      };
-    }
-    case "failed":
-      return { text: `Cleaning failed: ${p.pipeline_error ?? "unknown error"}`, tone: "bad" };
-    case "skipped":
-      return { text: `${rows} in bronze`, tone: "ok" };
-    default:
-      return { text: `${rows} in bronze · cleaning into silver and gold…`, tone: "muted" };
-  }
-}
 
 const TYPE_STYLES: Record<string, { badge: string; bar: string }> = {
   csv: { badge: "bg-csv/10 text-csv", bar: "bg-csv" },
@@ -156,10 +118,11 @@ export default function Dropzone() {
     (id: string, file: File) => {
       const controller = new AbortController();
       controllers.current.set(id, controller);
-      patch(id, { status: "uploading", loaded: 0, startedAt: Date.now(), error: undefined, uploadId: undefined, pipeline: undefined });
+      const startedAt = Date.now();
+      patch(id, { status: "uploading", loaded: 0, startedAt, error: undefined, uploadId: undefined, progress: undefined });
       uploadFile(file, (loaded) => patch(id, { loaded }), controller.signal)
         .then((uploadId) => {
-          patch(id, { status: "done", loaded: file.size, uploadId });
+          patch(id, { status: "done", loaded: file.size, uploadId, uploadMs: Date.now() - startedAt });
           setAnnouncement(`${file.name} uploaded.`);
         })
         .catch((err: unknown) => {
@@ -208,7 +171,7 @@ export default function Dropzone() {
 
   // Follow each registered upload through bronze, silver and gold until it settles.
   const pollIds = items
-    .filter((i) => i.status === "done" && i.uploadId && !isSettled(i.pipeline))
+    .filter((i) => i.status === "done" && i.uploadId && !i.progress?.settled)
     .map((i) => i.uploadId)
     .join(",");
   useEffect(() => {
@@ -220,13 +183,13 @@ export default function Dropzone() {
       try {
         const res = await fetch(`/api/uploads/status?ids=${pollIds}`, { cache: "no-store" });
         if (!res.ok) return;
-        const { uploads } = (await res.json()) as { uploads: PipelineRow[] };
+        const { uploads } = (await res.json()) as { uploads: UploadProgress[] };
         if (cancelled) return;
         const byId = new Map(uploads.map((u) => [u.id, u]));
         setItems((prev) =>
           prev.map((it) => {
             const row = it.uploadId ? byId.get(it.uploadId) : undefined;
-            return row ? { ...it, pipeline: row } : it;
+            return row ? { ...it, progress: row } : it;
           }),
         );
       } catch {
@@ -382,7 +345,7 @@ function FileRow({ item, onRetry, onRemove }: { item: UploadItem; onRetry: () =>
           )}
           {bad && item.error}
         </p>
-        {item.status === "done" && item.uploadId && <PipelineLine pipeline={item.pipeline} />}
+        {item.status === "done" && item.uploadId && <PipelineProgress progress={item.progress} uploadMs={item.uploadMs} />}
 
         {(item.status === "uploading" || item.status === "failed") && (
           <div
@@ -404,13 +367,129 @@ function FileRow({ item, onRetry, onRemove }: { item: UploadItem; onRetry: () =>
   );
 }
 
-function PipelineLine({ pipeline }: { pipeline?: PipelineRow }) {
-  const stage = pipelineStage(pipeline);
-  const tone = stage.tone === "bad" ? "text-danger" : stage.tone === "ok" ? "text-csv" : "text-muted";
+const TONE = { muted: "text-muted", ok: "text-csv", bad: "text-danger" } as const;
+
+const DOT: Record<StageState, string> = {
+  done: "bg-csv",
+  active: "bg-signal animate-pulse",
+  failed: "bg-danger",
+  pending: "border border-muted",
+  skipped: "bg-line",
+  unavailable: "bg-line",
+};
+
+const STATE_WORDS: Record<StageState, string> = {
+  done: "done",
+  active: "in progress",
+  failed: "failed",
+  pending: "waiting",
+  skipped: "skipped",
+  unavailable: "not available",
+};
+
+function formatTime(iso?: string) {
+  return iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "";
+}
+
+function formatDuration(ms: number) {
+  if (ms < 1000) return `${Math.max(0, Math.round(ms))} ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
+  const m = Math.floor(ms / 60_000);
+  return `${m} min ${Math.round((ms % 60_000) / 1000)} s`;
+}
+
+function stageDuration(stage: Stage) {
+  if (!stage.startedAt || !stage.finishedAt) return undefined;
+  return formatDuration(Date.parse(stage.finishedAt) - Date.parse(stage.startedAt));
+}
+
+/** Upload registered → last stage finished, once nothing is left running */
+function totalTime(progress: UploadProgress) {
+  if (!progress.settled) return undefined;
+  const start = progress.stages[0]?.finishedAt;
+  const ends = progress.stages.flatMap((s) => (s.finishedAt ? [Date.parse(s.finishedAt)] : []));
+  if (!start || ends.length < 2) return undefined;
+  return formatDuration(Math.max(...ends) - Date.parse(start));
+}
+
+/** Summary line plus a timeline: Uploaded → Staging → Bronze → Silver → Gold → Kafka. */
+function PipelineProgress({ progress, uploadMs }: { progress?: UploadProgress; uploadMs?: number }) {
+  const summary = progress?.summary ?? { text: "Waiting to load…", tone: "muted" as const };
+  const total = progress && totalTime(progress);
   return (
-    <p className={`mt-0.5 text-xs ${tone}`} title={stage.text}>
-      {stage.text}
-    </p>
+    <>
+      <p className={`mt-0.5 text-xs ${TONE[summary.tone]}`} title={summary.text}>
+        {summary.text}
+      </p>
+      {progress && (
+        <details open className="mt-2">
+          <summary className="w-fit cursor-pointer select-none rounded text-xs text-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-signal">
+            Progress log{total ? ` · ${total} from upload to finish` : ""}
+          </summary>
+          <ol className="mt-2.5">
+            {progress.stages.map((stage, i) => (
+              <StageRow
+                key={stage.key}
+                stage={stage.key === "upload" && uploadMs != null ? { ...stage, detail: `Sent to storage in ${formatDuration(uploadMs)}` } : stage}
+                last={i === progress.stages.length - 1}
+              />
+            ))}
+          </ol>
+        </details>
+      )}
+    </>
+  );
+}
+
+function StageRow({ stage, last }: { stage: Stage; last: boolean }) {
+  const duration = stageDuration(stage);
+  const time = formatTime(stage.finishedAt ?? stage.startedAt);
+  const dim = stage.state === "pending" || stage.state === "skipped" || stage.state === "unavailable";
+  return (
+    <li className={`relative flex gap-2.5 ${last ? "" : "pb-3"}`}>
+      {!last && <span aria-hidden className="absolute top-3.5 bottom-0 left-[4.5px] w-px bg-line" />}
+      <span aria-hidden className={`mt-[3px] h-2.5 w-2.5 shrink-0 rounded-full ${DOT[stage.state]}`} />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline gap-2 text-xs">
+          <span className={`font-medium ${stage.state === "failed" ? "text-danger" : dim ? "text-muted" : "text-ink"}`}>
+            {stage.label}
+            <span className="sr-only"> ({STATE_WORDS[stage.state]})</span>
+          </span>
+          <span className="ml-auto shrink-0 tabular-nums text-muted">
+            {stage.state === "active" ? (stage.startedAt ? `started ${formatTime(stage.startedAt)} · running…` : "running…") : time}
+            {duration && ` · ${duration}`}
+          </span>
+        </div>
+        {stage.detail && (
+          <p className={`mt-0.5 break-words text-[11px] ${stage.state === "failed" ? "text-danger" : "text-muted"}`}>{stage.detail}</p>
+        )}
+        {stage.substeps && stage.substeps.length > 0 && (
+          <ul className="mt-1.5 space-y-1 border-l border-line pl-3">
+            {stage.substeps.map((sub) => {
+              const subDuration = stageDuration(sub);
+              return (
+                <li key={sub.key} className="text-[11px]">
+                  <div className="flex items-baseline gap-2">
+                    <span aria-hidden className={`h-1.5 w-1.5 shrink-0 translate-y-[-1px] rounded-full ${DOT[sub.state]}`} />
+                    <span className={sub.state === "failed" ? "text-danger" : sub.state === "done" || sub.state === "active" ? "text-ink" : "text-muted"}>
+                      {sub.label}
+                      <span className="sr-only"> ({STATE_WORDS[sub.state]})</span>
+                    </span>
+                    <span className="ml-auto shrink-0 tabular-nums text-muted">
+                      {sub.state === "active" ? "running…" : formatTime(sub.finishedAt)}
+                      {subDuration && ` · ${subDuration}`}
+                    </span>
+                  </div>
+                  {sub.detail && (
+                    <p className={`ml-3.5 break-words ${sub.state === "failed" ? "text-danger" : "text-muted"}`}>{sub.detail}</p>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </li>
   );
 }
 
