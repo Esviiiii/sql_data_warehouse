@@ -5,6 +5,12 @@ import { batches, parseFile } from "@/lib/etl/parse";
 /** Records per landing RPC call; keeps each request well under PostgREST's body limit. */
 const LAND_BATCH_SIZE = 2000;
 
+/** Time kept back from the bronze loop so the silver/gold refresh can still run in the same invocation. */
+const REFRESH_RESERVE_MS = 45_000;
+
+/** How long to wait before asking again when another worker's refresh is in progress. */
+const BUSY_RETRY_MS = 5_000;
+
 interface ClaimedUpload {
   id: string;
   bucket: string;
@@ -21,24 +27,64 @@ export interface UploadResult {
   detail: Record<string, unknown>;
 }
 
+export interface StepResult {
+  step: string;
+  ms: number;
+  rows?: number;
+  quarantined_open?: number;
+}
+
+export interface RefreshResult {
+  runId: number;
+  uploads: string[];
+  status: "succeeded" | "failed" | "requeued";
+  steps: StepResult[];
+  error?: string;
+}
+
+export interface EtlResult {
+  uploads: UploadResult[];
+  refreshes: RefreshResult[];
+}
+
 /**
- * Drains the upload queue: claim → download → parse → land in batches → load into bronze.
- * Stops when the queue is empty or the time budget is spent (unclaimed uploads wait for the next run;
- * an upload interrupted mid-run is reclaimed once its claim goes stale).
+ * Runs the whole pipeline:
+ *  1. Drains the upload queue: claim → download → parse → land in batches → load into bronze (with lineage).
+ *  2. Refreshes silver + quarantine and gold for everything that reached bronze (this run or an earlier one).
+ *
+ * Stops when there is no more work or the time budget is spent. Unclaimed uploads wait for the next run;
+ * an upload or refresh interrupted mid-run is reclaimed once it goes stale.
+ * `full` runs every silver and gold step even when no upload is waiting.
  */
-export async function runEtl({ budgetMs = 240_000, maxUploads = 50 } = {}): Promise<UploadResult[]> {
+export async function runEtl({ budgetMs = 240_000, maxUploads = 50, full = false } = {}): Promise<EtlResult> {
   const supabase = getSupabaseAdmin();
   const deadline = Date.now() + budgetMs;
-  const results: UploadResult[] = [];
+  const uploads: UploadResult[] = [];
 
-  while (Date.now() < deadline && results.length < maxUploads) {
+  while (Date.now() < deadline - REFRESH_RESERVE_MS && uploads.length < maxUploads) {
     const { data, error } = await supabase.rpc("etl_claim_upload");
     if (error) throw new Error(`etl_claim_upload failed: ${error.message}`);
     const upload = (data as ClaimedUpload[] | null)?.[0];
     if (!upload) break;
-    results.push(await processUpload(upload));
+    uploads.push(await processUpload(upload));
   }
-  return results;
+
+  // Loop so uploads that reached bronze while a refresh was running are picked up too.
+  const refreshes: RefreshResult[] = [];
+  let wantFull = full;
+  while (Date.now() < deadline) {
+    const refresh = await runRefresh(deadline, wantFull);
+    if (refresh === "busy") {
+      // Another worker is refreshing; our uploads are next once it finishes.
+      await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_MS));
+      continue;
+    }
+    wantFull = false;
+    if (!refresh) break;
+    refreshes.push(refresh);
+    if (refresh.status !== "succeeded") break;
+  }
+  return { uploads, refreshes };
 }
 
 async function processUpload(upload: ClaimedUpload): Promise<UploadResult> {
@@ -72,4 +118,56 @@ async function processUpload(upload: ClaimedUpload): Promise<UploadResult> {
     if (error) console.error("[etl] could not record failure:", error.message);
     return { ...base, status: "failed", detail: { error: message } };
   }
+}
+
+/**
+ * One refresh run: silver + quarantine for the datasets that changed (and everything after them), then gold.
+ * Each step is its own RPC and transaction, so a failed step leaves earlier steps applied and gold unchanged
+ * until the next successful run. Returns null when nothing is waiting, "busy" when another refresh is running.
+ */
+async function runRefresh(deadline: number, full: boolean): Promise<RefreshResult | "busy" | null> {
+  const supabase = getSupabaseAdmin();
+  const { data, error } = await supabase.rpc("etl_start_refresh", { p_full: full });
+  if (error) throw new Error(`etl_start_refresh failed: ${error.message}`);
+  const run = data as { run_id: number; steps: string[]; uploads: string[]; busy?: boolean } | null;
+  if (!run) return null;
+  if (run.busy) return "busy";
+
+  const result: RefreshResult = { runId: run.run_id, uploads: run.uploads, status: "succeeded", steps: [] };
+  let failure: string | undefined;
+  let requeue = false;
+
+  for (const step of run.steps) {
+    if (Date.now() >= deadline) {
+      failure = `Time budget spent before step ${step}; uploads re-queued for the next run`;
+      requeue = true;
+      break;
+    }
+    const { data: stepData, error: stepError } = await supabase.rpc("etl_run_step", {
+      p_run_id: run.run_id,
+      p_step: step,
+    });
+    if (stepError) {
+      failure = `Step ${step} failed: ${stepError.message}`;
+      break;
+    }
+    result.steps.push(stepData as StepResult);
+  }
+
+  const { error: finishError } = await supabase.rpc("etl_finish_refresh", {
+    p_run_id: run.run_id,
+    p_error: failure ?? null,
+    p_requeue: requeue,
+  });
+  // If this fails the run stays RUNNING until it goes stale; the next start re-queues its uploads.
+  if (finishError) console.error(`[etl] could not close refresh run ${run.run_id}:`, finishError.message);
+
+  if (failure) {
+    result.status = requeue ? "requeued" : "failed";
+    result.error = failure;
+    console.error(`[etl] refresh run ${run.run_id}:`, failure);
+  } else {
+    console.info(`[etl] refresh run ${run.run_id} succeeded:`, result.steps);
+  }
+  return result;
 }

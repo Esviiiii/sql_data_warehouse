@@ -4,9 +4,10 @@ import { runEtl } from "@/lib/etl/worker";
 export const maxDuration = 300;
 
 /**
- * Runs the ETL worker over every waiting upload.
+ * Runs the pipeline: every waiting upload into bronze, then the silver/quarantine and gold refresh.
  * Called by Vercel Cron (GET, sends `Authorization: Bearer $CRON_SECRET`) or manually:
  *   curl -X POST -H "Authorization: Bearer $CRON_SECRET" https://<app>/api/etl/run
+ * Add `?full=1` to re-run every silver and gold step even when no upload is waiting.
  */
 async function handle(request: Request) {
   const secret = process.env.CRON_SECRET;
@@ -19,8 +20,12 @@ async function handle(request: Request) {
   }
 
   try {
-    const results = await runEtl({ budgetMs: 240_000 });
-    return Response.json({ processed: results.length, results }, { headers: { "Cache-Control": "no-store" } });
+    const full = new URL(request.url).searchParams.get("full") === "1";
+    const { uploads, refreshes } = await runEtl({ budgetMs: 240_000, full });
+    return Response.json(
+      { processed: uploads.length, uploads, refreshes },
+      { headers: { "Cache-Control": "no-store" } },
+    );
   } catch (err) {
     const message = err instanceof Error ? err.message : "ETL run failed.";
     console.error("[etl] run failed", err);
