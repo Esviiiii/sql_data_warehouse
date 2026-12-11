@@ -17,7 +17,7 @@ export function* parseFile(text: string, fileType: string): Generator<LandingRec
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1); // strip BOM
   switch (fileType) {
     case "csv":
-      yield* parseDelimited(text, detectDelimiter(firstLine(text)) ?? ",");
+      yield* parseDelimited(csvFileRows(text));
       return;
     case "json":
       yield* parseJson(text);
@@ -147,9 +147,41 @@ function normalizeHeader(raw: string[]): string[] {
   });
 }
 
-function* parseDelimited(text: string, delim: string): Generator<LandingRecord> {
+function* csvFileRows(text: string): Generator<string[]> {
+  const line = firstLine(text.trimStart());
+  const delim = detectDelimiter(line);
+  const rows = csvRows(text, delim ?? ",");
+  if (delim || !line.startsWith('"') || !line.endsWith('"')) {
+    yield* rows;
+    return;
+  }
+
+  // Some exports encode each CSV record as one quoted cell in a second CSV.
+  const nonblank = (row: string[]) => row.length !== 1 || row[0].trim() !== "";
+  const data = (function* () {
+    for (const row of rows) if (nonblank(row)) yield row;
+  })();
+  const header = data.next().value;
+  const sample = data.next().value;
+  const inner = header?.length === 1 ? detectDelimiter(header[0]) : null;
+  if (header && sample?.length === 1 && inner &&
+      countOutsideQuotes(header[0], inner) === countOutsideQuotes(sample[0], inner)) {
+    yield* csvRows(header[0], inner);
+    yield* csvRows(sample[0], inner);
+    for (const row of data) {
+      if (row.length !== 1) throw new Error("Expected one quoted CSV record per row.");
+      yield* csvRows(row[0], inner);
+    }
+    return;
+  }
+  if (header) yield header;
+  if (sample) yield sample;
+  yield* data;
+}
+
+function* parseDelimited(rows: Iterable<string[]>): Generator<LandingRecord> {
   let header: string[] | null = null;
-  for (const row of csvRows(text, delim)) {
+  for (const row of rows) {
     if (row.length === 1 && row[0].trim() === "") continue; // blank line
     if (!header) {
       header = normalizeHeader(row);
@@ -224,7 +256,7 @@ function* parseText(text: string): Generator<LandingRecord> {
     const nextStart = text.indexOf("\n", start);
     const line2 = nextStart === -1 ? "" : firstLine(text, nextStart + 1);
     if (line2 && countOutsideQuotes(line2, delim) === countOutsideQuotes(line1, delim)) {
-      yield* parseDelimited(text, delim);
+      yield* parseDelimited(csvRows(text, delim));
       return;
     }
   }
