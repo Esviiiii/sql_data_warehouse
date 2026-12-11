@@ -1,6 +1,5 @@
-import Dropzone from "@/components/Dropzone";
 import StatusBar from "@/components/StatusBar";
-import StreamPanel from "@/components/StreamPanel";
+import UploadTabs from "@/components/UploadTabs";
 
 export default function Home() {
   return (
@@ -16,10 +15,7 @@ export default function Home() {
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-12 sm:px-8 lg:py-20">
         <StatusBar />
-        <section aria-label="Upload files">
-          <Dropzone />
-        </section>
-        <StreamPanel />
+        <UploadTabs />
       </main>
     </div>
   );

@@ -5,6 +5,8 @@
 
 export interface PartitionLag {
   partition: number;
+  /** First retained Kafka offset */
+  low: number;
   /** Next offset Kafka will write */
   high: number;
   /** Next offset bronze is missing */
@@ -75,6 +77,7 @@ export interface StreamState {
 export interface StreamStatus {
   /** CONFLUENT_* credentials are set */
   configured: boolean;
+  resetTopic: string | null;
   /** null until 0005_kafka_flight_status.sql has been applied */
   state: StreamState | null;
   /** null when Kafka isn't configured or the offsets couldn't be read */

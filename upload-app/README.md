@@ -5,7 +5,7 @@ Next.js app for uploading CSV, JSON, TXT, and XLSX files into Supabase Storage, 
 ## How uploads work
 1. Browser → `POST /api/uploads` — validates name/size/type, returns a signed upload URL (server uses the secret key).
 2. Browser uploads each file **directly** to Supabase Storage bucket `raw-uploads` (up to 50 MB per file). Users can add more files while the uploaded files wait for submission.
-3. **Submit** → `POST /api/uploads/complete` verifies the uploaded files and registers them together in `public.file_uploads` (`status = 'uploaded'`). Only registered files are eligible for ETL.
+3. **Ingest** → `POST /api/uploads/complete` verifies the uploaded files and registers them together in `public.file_uploads` (`status = 'uploaded'`). Only registered files are eligible for ETL.
 
 ## ETL: landing zone → bronze → silver → gold
 After a batch is submitted, the worker ([src/lib/etl/worker.ts](src/lib/etl/worker.ts)) runs in the background (`after()`), and once a day via Vercel Cron as a safety net:
@@ -61,7 +61,9 @@ Run the worker by hand: `curl -X POST -H "Authorization: Bearer $CRON_SECRET" ht
 ## Kafka: flight-status stream → bronze → silver → gold
 Flight-status messages arrive on the Confluent Cloud topic **`flight-status`** (3 partitions, keyed by `flight_id`), one JSON object per message:
 `{"event_id": "FS-10301", "flight_id": "BA209", "flight_date": "2023-06-04", "status": "On Time", "delay_minutes": 0, "update_time": "2023-06-04T20:00:00Z"}`.
-Kafka is a source, like an upload, not a stage of one.
+The **Kafka** tab accepts a flight-status CSV or XLSX up to 4 MB with one raw event per row in the first column. Set a strong server-side `KAFKA_UPLOAD_TOKEN` and use a Confluent API key with write access to the flight-status topic. Enter the upload key, choose the file, and select **Publish to Kafka**. Then select **Pull now** to ingest the events and refresh the warehouse, or let the scheduled pull pick them up. Each submission replays the file as new Kafka messages.
+
+**Reset test stream** requires no login or upload key. Enable it on a non-production deployment by applying [the reset migration](supabase/migrations/20261211080459_reset_test_flight_status_stream.sql) to a test warehouse, setting both `CONFLUENT_FLIGHT_STATUS_TOPIC` and `KAFKA_TEST_RESET_TOPIC` to a dedicated topic such as `flight-status-test`, and granting the Kafka API principal permission to delete records on that topic. The button clears events present at confirmation from Kafka and the warehouse while retaining later events and audit history. A warehouse with imported events from another topic blocks the reset.
 
 - **Producer:** [../scripts/kafka/produce_flight_status.py](../scripts/kafka/produce_flight_status.py) replays the professor's `KAFKA_messages_airport` sheet onto the topic (see [../docs/architecture/kafka-flight-status.md](../docs/architecture/kafka-flight-status.md)).
 - **Consumer:** [src/lib/kafka/consumer.ts](src/lib/kafka/consumer.ts) runs at the start of every cron run (`/api/etl/run`) and when someone presses **Pull now** on the upload page (`POST /api/stream`). Serverless functions can't keep a consumer open, so each pull drains the topic and stops: it reads each partition's end offset, joins consumer group `kmdw-warehouse`, writes the messages to **`bronze.flight_status_events`** in chunks of 500 (`etl_ingest_flight_status()`, the raw message is kept as received, with topic, partition, offset and Kafka timestamp), and commits each chunk's offsets only after bronze has it. Bronze is unique on (topic, partition, offset), so a re-delivered message is skipped.
@@ -103,6 +105,7 @@ In the Supabase SQL editor, apply in order:
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Supabase → Project Settings → API Keys (publishable / anon) |
 | `SUPABASE_SECRET_KEY` | Supabase → Project Settings → API Keys (secret / service_role). Server only. |
 | `CRON_SECRET` | Any long random string. Protects `/api/etl/run` (Vercel Cron sends it automatically). |
+| `KAFKA_UPLOAD_TOKEN` | Server-only key entered in the Kafka tab. Use a long random string. |
 | `CONFLUENT_REST_ENDPOINT` | Confluent Cloud → cluster → Cluster settings → REST endpoint (`https://pkc-….confluent.cloud:443`) |
 | `CONFLUENT_CLUSTER_ID` | Same page (`lkc-…`). Used by the health check. |
 | `CONFLUENT_API_KEY`, `CONFLUENT_API_SECRET` | A cluster API key. Works for the REST API (health check) and the Kafka protocol (consumer). |

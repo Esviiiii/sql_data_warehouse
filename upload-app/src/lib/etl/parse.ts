@@ -91,7 +91,7 @@ function detectDelimiter(line: string): string | null {
 }
 
 /** RFC 4180 rows: quoted fields may contain delimiters, doubled quotes and newlines. */
-function* csvRows(text: string, delim: string): Generator<string[]> {
+export function* csvRows(text: string, delim: string): Generator<string[]> {
   let row: string[] = [];
   let field = "";
   let quoted = false;

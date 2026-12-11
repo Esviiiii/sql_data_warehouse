@@ -1,5 +1,5 @@
 import { getSupabaseAdmin } from "@/lib/supabase-server";
-import { getKafkaSettings } from "@/lib/kafka/config";
+import { getKafkaSettings, getResettableKafkaSettings } from "@/lib/kafka/config";
 import { getFlightStatusLag } from "@/lib/kafka/consumer";
 import { runEtl } from "@/lib/etl/worker";
 import type { StreamStatus } from "@/lib/stream-status";
@@ -35,7 +35,7 @@ export async function GET() {
       }
     }
 
-    const body: StreamStatus = { configured, state: status, lag, lagError };
+    const body: StreamStatus = { configured, resetTopic: getResettableKafkaSettings()?.topic ?? null, state: status, lag, lagError };
     return Response.json(body, { headers: { "Cache-Control": "no-store" } });
   } catch (err) {
     console.error("stream status failed", err);

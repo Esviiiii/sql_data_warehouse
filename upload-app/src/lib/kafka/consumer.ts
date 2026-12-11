@@ -93,7 +93,8 @@ async function waitingPartitions(kafka: Kafka, topic: string, groupId: string): 
     for (const p of ends) {
       const high = BigInt(p.high);
       const from = done.get(p.partition) ?? BigInt(-1); // -1: nothing committed yet, start at the beginning
-      const start = from >= BigInt(0) ? from : BigInt(p.low);
+      const low = BigInt(p.low);
+      const start = from > low ? from : low;
       if (high > start) targets.set(p.partition, high);
     }
     return targets;
@@ -222,8 +223,9 @@ export async function getFlightStatusLag(): Promise<PartitionLag[] | null> {
   return offsets
     .map((o) => {
       const high = Number(o.high);
-      const next = Math.max(inBronze.get(o.partition) ?? 0, Number(o.low));
-      return { partition: o.partition, high, next, lag: Math.max(high - next, 0) };
+      const low = Number(o.low);
+      const next = Math.max(inBronze.get(o.partition) ?? 0, low);
+      return { partition: o.partition, low, high, next, lag: Math.max(high - next, 0) };
     })
     .sort((a, b) => a.partition - b.partition);
 }

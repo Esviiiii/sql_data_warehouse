@@ -128,7 +128,7 @@ export default function Dropzone() {
       uploadFile(file, (loaded) => patch(id, { loaded }), controller.signal)
         .then((path) => {
           patch(id, { status: "ready", loaded: file.size, path, uploadMs: Date.now() - startedAt });
-          setAnnouncement(`${file.name} ready to submit.`);
+          setAnnouncement(`${file.name} ready to ingest.`);
         })
         .catch((err: unknown) => {
           if (err instanceof DOMException && err.name === "AbortError") return;
@@ -183,16 +183,16 @@ export default function Dropzone() {
         body: JSON.stringify({ files: ready }),
       });
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error ?? "Could not submit files.");
+      if (!response.ok) throw new Error(result.error ?? "Could not queue files for ingestion.");
       const uploads = result.uploads as { path: string; id: string }[];
       const ids = new Map(uploads.map(({ path, id }) => [path, id]));
       setItems((prev) => prev.map((item) => {
         const uploadId = item.path ? ids.get(item.path) : undefined;
         return uploadId ? { ...item, status: "submitted", uploadId } : item;
       }));
-      setAnnouncement(`${uploads.length} ${uploads.length === 1 ? "file" : "files"} submitted for processing.`);
+      setAnnouncement(`${uploads.length} ${uploads.length === 1 ? "file" : "files"} queued for ingestion.`);
     } catch (err) {
-      setSubmissionError(err instanceof Error ? err.message : "Could not submit files. Try again.");
+      setSubmissionError(err instanceof Error ? err.message : "Could not queue files for ingestion. Try again.");
     } finally {
       setSubmitting(false);
     }
@@ -340,7 +340,7 @@ export default function Dropzone() {
           <div className="mt-4 flex flex-wrap items-center justify-end gap-3">
             {ready.length > 0 && (
               <span className="text-sm text-muted">
-                {ready.length} {ready.length === 1 ? "file" : "files"} ready to submit
+                {ready.length} {ready.length === 1 ? "file" : "files"} ready to ingest
               </span>
             )}
             <button
@@ -349,7 +349,7 @@ export default function Dropzone() {
               disabled={uploading || submitting || ready.length === 0}
               className="rounded-full bg-ink px-5 py-2 text-sm font-semibold text-background hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal disabled:opacity-40"
             >
-              {submitting ? "Submitting…" : "Submit"}
+              {submitting ? "Queuing…" : "Ingest"}
             </button>
           </div>
           {submissionError && <p role="alert" className="mt-2 text-right text-sm text-danger">{submissionError}</p>}
@@ -414,7 +414,7 @@ function FileRow({ item, onRetry, onRemove, submitting }: {
               <svg aria-hidden viewBox="0 0 16 16" className="h-3.5 w-3.5 text-csv" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
                 <path d="M3.5 8.5l3 3 6-7" />
               </svg>
-              <span className="text-csv">{item.status === "ready" ? "Uploaded · Ready to submit" : "Submitted"}</span>
+              <span className="text-csv">{item.status === "ready" ? "Uploaded · Ready to ingest" : "Sent for ingestion"}</span>
             </span>
           )}
           {bad && item.error}

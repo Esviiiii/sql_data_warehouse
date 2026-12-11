@@ -28,6 +28,7 @@ export default function StreamPanel() {
   const [status, setStatus] = useState<StreamStatus | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pulling, setPulling] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [pullNote, setPullNote] = useState<{ text: string; bad: boolean } | null>(null);
   const [messagesOpen, setMessagesOpen] = useState(false);
 
@@ -80,6 +81,31 @@ export default function StreamPanel() {
     }
   }
 
+  async function reset() {
+    const topic = status?.resetTopic;
+    if (!topic || resetting || pulling) return;
+    if (!window.confirm(`Permanently clear the current messages in "${topic}" and their flight-status data in the test warehouse?`)) return;
+
+    setResetting(true);
+    setPullNote(null);
+    try {
+      const res = await fetch("/api/stream/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ topic }),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error ?? `Reset failed (HTTP ${res.status}).`);
+      setMessagesOpen(false);
+      setPullNote({ text: `Test stream reset. ${n(body.deleted)} Bronze messages removed.`, bad: false });
+    } catch (err) {
+      setPullNote({ text: err instanceof Error ? err.message : "Could not confirm the reset. Check the stream before trying again.", bad: true });
+    } finally {
+      await load();
+      setResetting(false);
+    }
+  }
+
   const st = status?.state;
   const lagTotal = status?.lag?.reduce((sum, p) => sum + p.lag, 0);
 
@@ -90,14 +116,23 @@ export default function StreamPanel() {
           Flight status stream
         </h2>
         <span className="rounded-md bg-wash px-1.5 py-0.5 font-mono text-xs text-muted">
-          Kafka · {st?.topic ?? "flight-status"}
+          Kafka · {status?.resetTopic ?? st?.topic ?? "flight-status"}
         </span>
         <span className="ml-auto flex items-center gap-3 text-sm text-muted">
           {st && <span className="hidden sm:inline">Last pull {ago(st.last_pull_at)}</span>}
           <button
             type="button"
+            onClick={reset}
+            disabled={!status?.resetTopic || !st || pulling || resetting}
+            title={status?.resetTopic ? undefined : "Available only for a configured test stream"}
+            className="rounded-lg border border-line px-3 py-1 text-xs font-semibold text-danger hover:bg-wash focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal disabled:opacity-40"
+          >
+            {resetting ? "Resetting…" : "Reset test stream"}
+          </button>
+          <button
+            type="button"
             onClick={pull}
-            disabled={pulling || !status?.configured || !st}
+            disabled={pulling || resetting || !status?.configured || !st}
             className="rounded-lg bg-ink px-3 py-1 text-xs font-semibold text-background hover:bg-ink/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal disabled:opacity-40"
           >
             {pulling ? "Pulling…" : "Pull now"}
@@ -127,7 +162,7 @@ export default function StreamPanel() {
                 value={lagTotal == null ? "–" : lagTotal === 0 ? "Caught up" : `${n(lagTotal)} waiting`}
                 detail={
                   status.lag
-                    ? `${status.lag.length} partitions · ${n(status.lag.reduce((s, p) => s + p.high, 0))} messages`
+                    ? `${status.lag.length} partitions · ${n(status.lag.reduce((s, p) => s + p.high - p.low, 0))} messages`
                     : status.lagError
                       ? `Offsets unavailable: ${status.lagError}`
                       : "Not connected"
@@ -182,6 +217,7 @@ export default function StreamPanel() {
 
             <details
               className="border-t border-line px-4 py-3"
+              open={messagesOpen}
               onToggle={(event) => setMessagesOpen(event.currentTarget.open)}
             >
               <summary className="w-fit cursor-pointer select-none rounded text-xs text-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-signal">

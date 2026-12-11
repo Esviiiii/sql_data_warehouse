@@ -13,6 +13,18 @@ export interface KafkaSettings {
 export const FLIGHT_STATUS_TOPIC = process.env.CONFLUENT_FLIGHT_STATUS_TOPIC || "flight-status";
 export const FLIGHT_STATUS_DATASET = "flight_status";
 
+/** Public reset is opt-in and only targets a dedicated topic outside Vercel production. */
+export function getResettableKafkaSettings(): KafkaSettings | null {
+  const settings = getKafkaSettings();
+  if (
+    process.env.VERCEL_ENV === "production" ||
+    !settings ||
+    settings.topic !== process.env.KAFKA_TEST_RESET_TOPIC ||
+    !/^flight-status-test(?:[._-][a-zA-Z0-9._-]+)?$/.test(settings.topic)
+  ) return null;
+  return settings;
+}
+
 /**
  * Confluent Cloud settings, or null when Kafka isn't configured.
  * A cluster API key works for both the REST API (health check) and the Kafka protocol (consumer).
