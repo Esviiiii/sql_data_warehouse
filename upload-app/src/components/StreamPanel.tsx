@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import type { RecentMessage, StreamStatus } from "@/lib/stream-status";
+import type { FlightStatusMessagesPage, StreamStatus } from "@/lib/stream-status";
 
 const POLL_MS = 30_000;
 
@@ -29,6 +29,7 @@ export default function StreamPanel() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pulling, setPulling] = useState(false);
   const [pullNote, setPullNote] = useState<{ text: string; bad: boolean } | null>(null);
+  const [messagesOpen, setMessagesOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -179,7 +180,17 @@ export default function StreamPanel() {
               </div>
             )}
 
-            {st.recent.length > 0 && <RecentMessages messages={st.recent} />}
+            <details
+              className="border-t border-line px-4 py-3"
+              onToggle={(event) => setMessagesOpen(event.currentTarget.open)}
+            >
+              <summary className="w-fit cursor-pointer select-none rounded text-xs text-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-signal">
+                All messages ({n(st.bronze_messages)})
+              </summary>
+              {messagesOpen && (
+                <MessageTable lastIngestAt={st.last_ingest_at} lastRunFinishedAt={st.last_run?.finished_at} />
+              )}
+            </details>
           </>
         )}
       </div>
@@ -253,47 +264,122 @@ const OUTCOME = {
   pending: { text: "Waiting for refresh", cls: "text-signal" },
 } as const;
 
-function RecentMessages({ messages }: { messages: RecentMessage[] }) {
+const PAGE_BUTTON = "rounded-md border border-line px-2.5 py-1 hover:bg-wash focus-visible:outline-2 focus-visible:outline-signal disabled:opacity-40";
+
+function MessageTable({
+  lastIngestAt,
+  lastRunFinishedAt,
+}: {
+  lastIngestAt: string | null;
+  lastRunFinishedAt?: string | null;
+}) {
+  const [cursors, setCursors] = useState<(string | null)[]>([null]);
+  const [result, setResult] = useState<{ cursor: string | null; page?: FlightStatusMessagesPage; error?: string } | null>(null);
+  const [retry, setRetry] = useState(0);
+  const cursor = cursors[cursors.length - 1];
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const query = cursor === null ? "" : `?before=${encodeURIComponent(cursor)}`;
+
+    async function loadMessages() {
+      try {
+        const response = await fetch(`/api/stream/messages${query}`, { signal: controller.signal });
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error ?? "Could not load flight status messages.");
+        if (!controller.signal.aborted) setResult({ cursor, page: body as FlightStatusMessagesPage });
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setResult({ cursor, error: error instanceof Error ? error.message : "Could not load flight status messages." });
+        }
+      }
+    }
+
+    loadMessages();
+    return () => controller.abort();
+  }, [cursor, lastIngestAt, lastRunFinishedAt, retry]);
+
+  const current = result?.cursor === cursor ? result : null;
+  const messages = current?.page?.messages ?? [];
+  const nextCursor = current?.page?.nextCursor;
+
+  function retryLoad() {
+    setResult(null);
+    setRetry(retry + 1);
+  }
+
   return (
-    <details className="border-t border-line px-4 py-3">
-      <summary className="w-fit cursor-pointer select-none rounded text-xs text-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-signal">
-        Latest messages
-      </summary>
-      <div className="mt-2 overflow-x-auto">
-        <table className="w-full min-w-[34rem] text-left text-xs">
-          <thead className="text-muted">
-            <tr>
-              <th className="py-1 pr-3 font-normal">Partition · offset</th>
-              <th className="py-1 pr-3 font-normal">Event</th>
-              <th className="py-1 pr-3 font-normal">Flight</th>
-              <th className="py-1 pr-3 font-normal">Status</th>
-              <th className="py-1 font-normal">Result</th>
-            </tr>
-          </thead>
-          <tbody className="tabular-nums">
-            {messages.map((m) => (
-              <tr key={m.event_seq} className="border-t border-line/60 align-top">
-                <td className="py-1.5 pr-3 font-mono text-muted">
-                  {m.partition} · {m.offset}
-                </td>
-                <td className="py-1.5 pr-3 font-mono text-ink">{m.event_id ?? "–"}</td>
-                <td className="py-1.5 pr-3 text-ink">
-                  {m.flight_key ?? m.key ?? "–"}
-                  {m.flight_date && <span className="text-muted"> · {m.flight_date}</span>}
-                </td>
-                <td className="py-1.5 pr-3 text-ink">
-                  {m.status ?? "–"}
-                  {m.status === "Delayed" && m.delay_minutes != null && <span className="text-muted"> · {m.delay_minutes} min</span>}
-                </td>
-                <td className={`py-1.5 ${OUTCOME[m.outcome].cls}`} title={m.rejection_reason ?? undefined}>
-                  {OUTCOME[m.outcome].text}
-                  {m.rejection_reason && <span className="block text-muted">{m.rejection_reason}</span>}
-                </td>
+    <div className="mt-2">
+      {!current && <p role="status" className="py-2 text-xs text-muted">Loading messages…</p>}
+      {current?.error && (
+        <div className="flex flex-wrap items-center gap-2 py-2 text-xs">
+          <p role="alert" className="text-danger">{current.error}</p>
+          <button type="button" className={PAGE_BUTTON} onClick={retryLoad}>
+            Retry
+          </button>
+        </div>
+      )}
+      {current?.page && messages.length === 0 && <p className="py-2 text-xs text-muted">No messages to display.</p>}
+      {messages.length > 0 && (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[34rem] text-left text-xs">
+            <thead className="text-muted">
+              <tr>
+                <th className="py-1 pr-3 font-normal">Partition · offset</th>
+                <th className="py-1 pr-3 font-normal">Event</th>
+                <th className="py-1 pr-3 font-normal">Flight</th>
+                <th className="py-1 pr-3 font-normal">Status</th>
+                <th className="py-1 font-normal">Result</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </details>
+            </thead>
+            <tbody className="tabular-nums">
+              {messages.map((m) => (
+                <tr key={m.event_seq} className="border-t border-line/60 align-top">
+                  <td className="py-1.5 pr-3 font-mono text-muted">
+                    {m.partition} · {m.offset}
+                  </td>
+                  <td className="py-1.5 pr-3 font-mono text-ink">{m.event_id ?? "–"}</td>
+                  <td className="py-1.5 pr-3 text-ink">
+                    {m.flight_key ?? m.key ?? "–"}
+                    {m.flight_date && <span className="text-muted"> · {m.flight_date}</span>}
+                  </td>
+                  <td className="py-1.5 pr-3 text-ink">
+                    {m.status ?? "–"}
+                    {m.status === "Delayed" && m.delay_minutes != null && <span className="text-muted"> · {m.delay_minutes} min</span>}
+                  </td>
+                  <td className={`py-1.5 ${OUTCOME[m.outcome].cls}`} title={m.rejection_reason ?? undefined}>
+                    {OUTCOME[m.outcome].text}
+                    {m.rejection_reason && <span className="block text-muted">{m.rejection_reason}</span>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {(cursors.length > 1 || nextCursor) && (
+        <nav aria-label="Flight status message pages" className="mt-2 flex flex-wrap items-center justify-end gap-2 text-xs text-muted">
+          <span role="status" className="mr-2">Page {n(cursors.length)}</span>
+          <button
+            type="button"
+            aria-label="Previous page"
+            className={PAGE_BUTTON}
+            disabled={cursors.length === 1}
+            onClick={() => setCursors(cursors.slice(0, -1))}
+          >
+            ←
+          </button>
+          <button
+            type="button"
+            aria-label="Next page"
+            className={PAGE_BUTTON}
+            disabled={!nextCursor}
+            onClick={() => nextCursor && setCursors([...cursors, nextCursor])}
+          >
+            →
+          </button>
+        </nav>
+      )}
+    </div>
   );
 }
