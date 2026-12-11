@@ -67,7 +67,7 @@ Kafka is a source, like an upload, not a stage of one.
 - **Consumer:** [src/lib/kafka/consumer.ts](src/lib/kafka/consumer.ts) runs at the start of every cron run (`/api/etl/run`) and when someone presses **Pull now** on the upload page (`POST /api/stream`). Serverless functions can't keep a consumer open, so each pull drains the topic and stops: it reads each partition's end offset, joins consumer group `kmdw-warehouse`, writes the messages to **`bronze.flight_status_events`** in chunks of 500 (`etl_ingest_flight_status()`, the raw message is kept as received, with topic, partition, offset and Kafka timestamp), and commits each chunk's offsets only after bronze has it. Bronze is unique on (topic, partition, offset), so a re-delivered message is skipped.
 - **Refresh:** new messages mark the stream pending in **`landing.stream_state`**; `etl_start_refresh()` treats a pending stream like a pending upload and starts the run at `silver_flight_status`. Cleaning rules: [../docs/data-cleaning/flight-status-cleaning-rules.md](../docs/data-cleaning/flight-status-cleaning-rules.md).
 - **Gold:** `gold.fact_flight_status` (one row per flight per day, latest status) and the views `gold.vw_flight_status`, `gold.vw_airline_punctuality`, `gold.vw_airport_punctuality`, `gold.vw_route_punctuality`.
-- **Panel:** under the upload area, "Flight status stream" (`GET /api/stream`, backed by `etl_stream_status()`) shows lag per partition, messages in bronze, events in silver, what is in quarantine and why, the on-time / delayed / cancelled split in gold, and the latest messages with what became of each.
+- **Panel:** under the upload area, "Flight status stream" (`GET /api/stream`, backed by `etl_stream_status()`) shows lag per partition, layer counts, quarantine reasons, and the on-time / delayed / cancelled split in gold. Open **All messages** to browse the full Bronze message history with the processing outcome for each row (`GET /api/stream/messages`).
 
 ```sql
 -- where the stream stands
@@ -94,6 +94,7 @@ In the Supabase SQL editor, apply in order:
 7. [../scripts/flight_status_layers.sql](../scripts/flight_status_layers.sql): Kafka flight-status bronze table, Silver validation and quarantine.
 8. [../scripts/gold_layer.sql](../scripts/gold_layer.sql) again: adds `fact_flight_status` and its views, grows `dim_date` to the flight-status dates (safe to re-run).
 9. [supabase/migrations/0005_kafka_flight_status.sql](supabase/migrations/0005_kafka_flight_status.sql): stream registry, consumer functions, the two flight-status pipeline steps, refresh functions that pick up pending streams, `etl_stream_status()`.
+10. [supabase/migrations/20261211004039_flight_status_messages.sql](supabase/migrations/20261211004039_flight_status_messages.sql) adds the paginated query for **All messages**.
 
 ## Environment variables
 | Name | Where |

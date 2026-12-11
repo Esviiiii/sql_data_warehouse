@@ -30,6 +30,16 @@ export interface RecentMessage {
   outcome: "clean" | "quarantined" | "duplicate" | "pending";
 }
 
+export interface FlightStatusMessage extends Omit<RecentMessage, "event_seq" | "offset" | "produced_at" | "ingested_at"> {
+  event_seq: string;
+  offset: string;
+}
+
+export interface FlightStatusMessagesPage {
+  messages: FlightStatusMessage[];
+  nextCursor: string | null;
+}
+
 /** public.etl_stream_status() */
 export interface StreamState {
   dataset: string;
